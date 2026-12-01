@@ -2,8 +2,8 @@
 
 The v2 dashboard aligns with the GPU dashboard (``build_vllm_gr_dashboard.py``
 and ``docs/javascripts/vllm-gr-dashboard.js``): the same section order and
-visual language, fed by the raw.v2 result files that
-``tools/daily_benchmark/run_offline_benchmark_npu.py`` produces
+visual language, fed by the raw.v2 result files that the vllm-gr NPU benchmark
+(``tests/e2e/run_offline_benchmark_npu.py``) produces
 (``schema_version == "vllm-gr.offline.raw.v2"`` and ``device == "npu"``).
 
 It emits two artifacts:
