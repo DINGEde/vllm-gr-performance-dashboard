@@ -43,12 +43,15 @@ def runner_identity(worker: Any) -> str:
 
 def verify_model_runner(llm: Any, requested: str) -> list[str]:
     classes = llm.collective_rpc(runner_identity)
+    # GR now owns runner subclasses; older source snapshots use native classes.
     expected = (
-        "vllm.v1.worker.gpu.model_runner.GPUModelRunner"
+        {"vllm.v1.worker.gpu.model_runner.GPUModelRunner",
+         "vllm_gr.v1.worker.cuda.v2.model_runner.CudaGRModelRunnerV2"}
         if requested == "v2"
-        else "vllm.v1.worker.gpu_model_runner.GPUModelRunner"
+        else {"vllm.v1.worker.gpu_model_runner.GPUModelRunner",
+              "vllm_gr.v1.worker.cuda.v1.model_runner.CudaGRModelRunnerV1"}
     )
-    if not classes or any(name != expected for name in classes):
+    if not classes or any(name not in expected for name in classes):
         raise RuntimeError(f"requested Model Runner {requested}, actual workers: {classes}")
     return classes
 
@@ -395,7 +398,11 @@ def _measure_request_diagnostic_v1(
     )
     use_v2 = os.environ.get("VLLM_USE_V2_MODEL_RUNNER") == "1"
     if not use_v2:
-        from vllm.v1.worker.gpu_model_runner import GPUModelRunner
+        runner_module = _import_beam_diagnostic_module(
+            "vllm_gr.v1.worker.cuda.v1.model_runner",
+            "vllm.v1.worker.gpu_model_runner",
+        )
+        GPUModelRunner = getattr(runner_module, "CudaGRModelRunnerV1", runner_module.GPUModelRunner)
 
     original_submit = BeamSearchClient.submit_once
     original_wait = BeamSearchClient.wait_final

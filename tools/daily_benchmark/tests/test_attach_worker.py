@@ -3,8 +3,73 @@ import json
 import sys
 from pathlib import Path
 from types import ModuleType
+from types import SimpleNamespace
 
 import pytest
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_worker_probe_wraps_gr_overrides_and_pending_stage_sample(tmp_path, monkeypatch, version):
+    path = Path(__file__).resolve().parents[1] / "instrumentation" / "vllm_gr_lightweight_timing.py"
+    spec = importlib.util.spec_from_file_location("gr_worker_timing", path)
+    timing = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(timing)
+    monkeypatch.setenv("VLLM_GR_LIGHTWEIGHT_TIMING_DIR", str(tmp_path))
+
+    class GPUModelRunner:
+        def prepare_inputs(self):
+            return "prepared"
+
+        _prepare_inputs = prepare_inputs
+
+        def sample(self):
+            return "sampled"
+
+        _sample = sample
+
+        def execute_model(self, scheduler_output):
+            raise AssertionError("GR dispatch must bypass native execute")
+
+        def sample_tokens(self):
+            raise AssertionError("GR dispatch must bypass native sample")
+
+        def shutdown(self):
+            pass
+
+    class GrRunner(GPUModelRunner):
+        def execute_model(self, scheduler_output):
+            self._gr_pending_stage_sample = True
+            return self.prepare_inputs() if version == "v2" else self._prepare_inputs()
+
+        def sample_tokens(self):
+            self._gr_pending_stage_sample = False
+            return self.sample() if version == "v2" else self._sample()
+
+    native_name = ("vllm.v1.worker.gpu.model_runner" if version == "v2"
+                   else "vllm.v1.worker.gpu_model_runner")
+    native = ModuleType(native_name)
+    native.GPUModelRunner = GPUModelRunner
+    native.AsyncGPUModelRunnerOutput = type("AsyncGPUModelRunnerOutput", (), {})
+    gr = ModuleType(f"vllm_gr.v1.worker.cuda.{version}.model_runner")
+    setattr(gr, f"CudaGRModelRunnerV{version[-1]}", GrRunner)
+    manager = ModuleType("vllm.v1.worker.gpu.cudagraph_utils")
+    manager.ModelCudaGraphManager = type("ModelCudaGraphManager", (), {})
+    for module in (native, gr, manager):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    timing.install()
+    runner = GrRunner()
+    assert runner.execute_model(SimpleNamespace(gr_stage_metadata={0: object()})) == "prepared"
+    executor = SimpleNamespace(driver_worker=SimpleNamespace(worker=SimpleNamespace(model_runner=runner)))
+    assert timing._executor_sample_is_beam_decode((executor,), {})
+    assert runner.sample_tokens() == "sampled"
+    assert not timing._sample_is_beam_decode((runner,), {})
+    runner.shutdown()
+    result_file, = tmp_path.glob("cpu-timing-*.json")
+    metrics = json.loads(result_file.read_text())["metrics"]
+    assert {key: row["count"] for key, row in metrics.items()} == {
+        "execute_model": 1, "prepare_inputs": 1, "sample_tokens": 1, "sample": 1,
+    }
 
 
 @pytest.mark.parametrize("grouped_cuda_modules", [False, True])

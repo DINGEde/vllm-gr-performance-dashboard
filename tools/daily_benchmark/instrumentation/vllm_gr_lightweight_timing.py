@@ -77,6 +77,8 @@ def _execute_is_beam_decode(args: tuple[Any, ...], kwargs: dict[str, Any]) -> bo
 
 def _sample_is_beam_decode(args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
     runner = args[0] if args else None
+    if getattr(runner, "_gr_pending_stage_sample", False):
+        return True
     state = getattr(runner, "execute_model_state", None)
     scheduler_output = state[0] if state else None
     return _beam_decode_scheduler_output(scheduler_output)
@@ -96,8 +98,7 @@ def _executor_sample_is_beam_decode(args: tuple[Any, ...], kwargs: dict[str, Any
     wrapper = getattr(executor, "driver_worker", None)
     worker = getattr(wrapper, "worker", None)
     runner = getattr(worker, "model_runner", None)
-    state = getattr(runner, "execute_model_state", None)
-    return _beam_decode_scheduler_output(state[0] if state else None)
+    return _sample_is_beam_decode((runner,), {})
 
 
 def _timed(
@@ -303,6 +304,10 @@ def install() -> None:
             GPUModelRunner as LegacyGPUModelRunner,
         )
 
+        try:
+            from vllm_gr.v1.worker.cuda.v1.model_runner import CudaGRModelRunnerV1 as LegacyGPUModelRunner
+        except ImportError:
+            pass
         runner_classes.append(LegacyGPUModelRunner)
         for method_name, metric_name in (
             ("_update_states", "update_states"),
@@ -363,6 +368,10 @@ def install() -> None:
         from vllm.v1.worker.gpu.cudagraph_utils import ModelCudaGraphManager
         from vllm.v1.worker.gpu.model_runner import GPUModelRunner as V2GPUModelRunner
 
+        try:
+            from vllm_gr.v1.worker.cuda.v2.model_runner import CudaGRModelRunnerV2 as V2GPUModelRunner
+        except ImportError:
+            pass
         runner_classes.append(V2GPUModelRunner)
         _patch_method(V2GPUModelRunner, "prepare_inputs", "prepare_inputs", require_scope="beam_execute")
         _patch_method(V2GPUModelRunner, "prepare_attn", "prepare_attn_buffers", require_scope="beam_execute")

@@ -77,13 +77,37 @@ def test_canonical_measurement_calls_beam_search_without_internal_patching() -> 
     assert result["aggregate_output_tokens"] == 10
 
 
-def test_runner_identity_rejects_silent_fallback():
+@pytest.mark.parametrize("requested,identity", [
+    ("v1", "vllm.v1.worker.gpu_model_runner.GPUModelRunner"),
+    ("v1", "vllm_gr.v1.worker.cuda.v1.model_runner.CudaGRModelRunnerV1"),
+    ("v2", "vllm.v1.worker.gpu.model_runner.GPUModelRunner"),
+    ("v2", "vllm_gr.v1.worker.cuda.v2.model_runner.CudaGRModelRunnerV2"),
+])
+def test_runner_identity_accepts_native_and_gr_runners_without_silent_fallback(requested, identity):
     module = load_module()
-    v2 = "vllm.v1.worker.gpu.model_runner.GPUModelRunner"
-    llm = SimpleNamespace(collective_rpc=lambda fn: [v2])
-    assert module.verify_model_runner(llm, "v2") == [v2]
-    with pytest.raises(RuntimeError, match="requested Model Runner v1"):
-        module.verify_model_runner(llm, "v1")
+    worker_module, _, class_name = identity.rpartition(".")
+    runner = type(class_name, (), {"__module__": worker_module})()
+    worker = SimpleNamespace(model_runner=runner)
+    llm = SimpleNamespace(collective_rpc=lambda fn: [fn(worker)])
+    assert module.verify_model_runner(llm, requested) == [identity]
+    other = "v1" if requested == "v2" else "v2"
+    with pytest.raises(RuntimeError, match=f"requested Model Runner {other}"):
+        module.verify_model_runner(llm, other)
+
+
+@pytest.mark.parametrize("classes", [
+    [],
+    ["vllm_gr.v1.worker.npu.model_runner.AscendGRModelRunner"],
+    ["unrelated.CudaGRModelRunnerV2"],
+    ["vllm_gr.v1.worker.cuda.v2.model_runner.UnknownRunner"],
+    ["vllm_gr.v1.worker.cuda.v2.model_runner.CudaGRModelRunnerV2",
+     "vllm_gr.v1.worker.cuda.v1.model_runner.CudaGRModelRunnerV1"],
+])
+def test_runner_identity_rejects_missing_unknown_and_mixed_workers(classes):
+    module = load_module()
+    llm = SimpleNamespace(collective_rpc=lambda fn: classes)
+    with pytest.raises(RuntimeError, match="requested Model Runner v2"):
+        module.verify_model_runner(llm, "v2")
 
 
 @pytest.mark.parametrize("method_name", ["beam_search_v1", "beam_search"])
@@ -225,7 +249,8 @@ def test_gr_v1_prefill_uses_the_daily_shell_grid(monkeypatch):
 
 @pytest.mark.parametrize(
     ("revision", "use_v2"),
-    [("27de4485", False), ("539a30f2", False), ("91f353d2", False), ("91f353d2", True)],
+    [("27de4485", False), ("539a30f2", False), ("91f353d2", False), ("91f353d2", True),
+     ("c4733c62", False), ("c4733c62", True)],
 )
 @pytest.mark.parametrize("decode_path", ["graph", "eager", "capture"])
 def test_v1_stage_measurement_decomposes_e2e_on_the_device_timeline(
@@ -331,10 +356,15 @@ def test_v1_stage_measurement_decomposes_e2e_on_the_device_timeline(
             hooks["replay"] += 1
             return None
 
-    worker = GPUModelRunner()
+    class CudaGRModelRunnerV1(GPUModelRunner):
+        def _model_forward(self):
+            return super()._model_forward()
+
+    CudaGRModelRunnerV1._model_forward._vllm_gr_prefill_model_forward_patch = True
+    worker = CudaGRModelRunnerV1() if revision == "c4733c62" else GPUModelRunner()
     decode_graph = BeamDecodeGraph()
 
-    api = "beam_search" if revision == "91f353d2" else "beam_search_v1"
+    api = "beam_search" if revision in {"91f353d2", "c4733c62"} else "beam_search_v1"
     worker_base = "vllm_gr.v1.worker"
     cuda_base = worker_base if revision == "27de4485" else f"{worker_base}.cuda"
     client_module = ModuleType(f"vllm_gr.entrypoints.{api}.client")
@@ -382,6 +412,11 @@ def test_v1_stage_measurement_decomposes_e2e_on_the_device_timeline(
         fake.__name__: fake
         for fake in (client_module, runner_module, model_runner_module, decode_graph_module, prefill_graph_module)
     }
+    if revision == "c4733c62":
+        gr_runner_module = ModuleType("vllm_gr.v1.worker.cuda.v1.model_runner")
+        gr_runner_module.GPUModelRunner = GPUModelRunner
+        gr_runner_module.CudaGRModelRunnerV1 = CudaGRModelRunnerV1
+        fake_modules[gr_runner_module.__name__] = gr_runner_module
 
     # Stage spans remain 20ms Prefill and 30ms Decode. The nested event pairs
     # isolate 17ms Prefill and 20ms Decode GPU enqueue clusters, leaving 3ms
