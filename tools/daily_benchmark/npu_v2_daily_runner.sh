@@ -3,17 +3,18 @@
 # dashboard.
 #
 # This runner produces the GPU-aligned v2 NPU dashboard (docs/npu-vllm-gr-v2.md)
-# from the vllm-gr NPU benchmark (tests/e2e/run_offline_benchmark_npu.py). It
-# does NOT touch the legacy NPU artifacts (docs/npu-vllm-gr.md,
-# docs/npu-vllm-gr-data.json, tools/daily_benchmark/npu_daily_runner.sh): those
-# stay owned by the legacy runner.
+# from tools/daily_benchmark/run_offline_benchmark_npu.py. It does NOT touch the
+# legacy NPU artifacts (docs/npu-vllm-gr.md, docs/npu-vllm-gr-data.json,
+# tools/daily_benchmark/npu_daily_runner.sh): those stay owned by the legacy
+# runner.
 #
 # Steps:
 #   1. git pull both repositories (best effort)
-#   2. resolve the benchmark script + scenario matrix (now owned by vllm-gr at
-#      tests/e2e/run_offline_benchmark_npu.py + tests/e2e/npu_offline_scenarios.py)
+#   2. copy run_offline_benchmark_npu.py into the mounted project repo (the
+#      dashboard repo is not container-mounted, so the benchmark script must
+#      land inside $PROJECT_DIR before it can be invoked in the container)
 #   3. run the raw.v2 miss/hit benchmark matrix inside the NPU container
-#   4. archive + enrich raw results into runs/vllm-gr-npu-v2/910B1/<date>/<model>/<slug>/
+#   4. archive raw results into runs/vllm-gr-npu-v2/910B1/<date>/<model>/<slug>/
 #   5. build docs/npu-vllm-gr-v2-data.json + docs/npu-vllm-gr-v2.md
 #   6. commit + push the v2 snapshot + runs archive so GitHub Pages republishes
 #
@@ -36,14 +37,12 @@ CONTAINER_WORKDIR="${CONTAINER_WORKDIR:-/home/wangwei/vllm-gr/vllm-gr}"  # repo 
 MODEL_PATH="${MODEL_PATH:-/home/wangwei/vllm-gr/models/OneRec-1.7B/}"
 CATALOG="${CATALOG:-/home/wangwei/vllm-gr/models/video_constraint_triples.json}"  # fixed external path (mounted into the container at the same path); survives git pull/checkout
 PROMPT="${PROMPT:-tests/resources/single_one_rec_prompt.txt}"                    # project-repo relative
-BENCH_SCRIPT_REL="${BENCH_SCRIPT_REL:-tests/e2e/run_offline_benchmark_npu.py}"  # in-repo path (vllm-gr owns the benchmark; no more copy into the project repo)
+BENCH_SCRIPT_REL="${BENCH_SCRIPT_REL:-examples/offline_inference/beam_search/run_offline_benchmark_npu.py}"  # copy target inside the project repo
 RESULTS_REL="${RESULTS_REL:-examples/offline_inference/beam_search/npu-v2-results}"
 PUSH_DASHBOARD="${PUSH_DASHBOARD:-1}"
-# 30 scenarios = batch 1/2/4 x (beam 128/256 x input 128/512/1024/5120/10240),
-# mirroring the GPU matrix (input 2048 intentionally absent). The default list is
-# sourced below from vllm-gr tests/e2e/npu_offline_scenarios.py (single source of
-# truth, covered by tests/e2e/test_run_offline_benchmark_npu.py); SCENARIO_SPECS
-# still overrides it for ad-hoc reruns.
+# batch:beam:input triplets; 30 scenarios = batch 1/2/4 x (beam 128/256 x input
+# 128/512/1024/5120/10240), mirroring the GPU matrix (input 2048 intentionally absent).
+SCENARIO_SPECS="${SCENARIO_SPECS:-1:128:128 1:128:512 1:128:1024 1:128:5120 1:128:10240 1:256:128 1:256:512 1:256:1024 1:256:5120 1:256:10240 2:128:128 2:128:512 2:128:1024 2:128:5120 2:128:10240 2:256:128 2:256:512 2:256:1024 2:256:5120 2:256:10240 4:128:128 4:128:512 4:128:1024 4:128:5120 4:128:10240 4:256:128 4:256:512 4:256:1024 4:256:5120 4:256:10240}"
 NPU_DEVICE_ID="${NPU_DEVICE_ID-7}"   # exported as ASCEND_RT_VISIBLE_DEVICES inside the container; NPU_DEVICE_ID="" uses the container default (all mounted cards)
 # vllm-ascend registers its own custom ops (AddRmsNormBias, ...) under this
 # vendor dir; without ASCEND_CUSTOM_OPP_PATH the CANN runtime cannot find their
@@ -69,6 +68,7 @@ die() { log "ERROR: $*"; exit 1; }
 
 [ -d "$DASHBOARD_DIR/.git" ] || die "dashboard repo not found at $DASHBOARD_DIR (set DASHBOARD_DIR)"
 [ -d "$PROJECT_DIR/.git" ] || die "vllm-gr repo not found at $PROJECT_DIR (set PROJECT_DIR)"
+[ -f "$script_dir/run_offline_benchmark_npu.py" ] || die "benchmark script not found at $script_dir/run_offline_benchmark_npu.py"
 docker inspect "$CONTAINER_NAME" >/dev/null 2>&1 \
   || die "container '$CONTAINER_NAME' is not running (start it first or set CONTAINER_NAME)"
 [ -f "$CATALOG" ] || die "constraint catalog not found at $CATALOG (download video_constraint_triples.json there once; see tools/AB_Tests/README.md)"
@@ -97,13 +97,14 @@ git_subject="$(git -C "$PROJECT_DIR" log -1 --format=%s "$git_sha" 2>/dev/null |
 git_branch="$(git -C "$PROJECT_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
 [ -n "$git_branch" ] || git_branch="$VLLM_GR_BRANCH"
 
-# ---- 2. resolve the benchmark script + scenario matrix (both live in vllm-gr) ----
-[ -f "$PROJECT_DIR/$BENCH_SCRIPT_REL" ] || die "benchmark script not found at $PROJECT_DIR/$BENCH_SCRIPT_REL"
-if [ -z "${SCENARIO_SPECS:-}" ]; then
-  SCENARIO_SPECS="$(python3 -c "import sys; sys.path.insert(0, '$PROJECT_DIR'); from tests.e2e.npu_offline_scenarios import DEFAULT_SCENARIO_SPECS; print(' '.join(DEFAULT_SCENARIO_SPECS))")" \
-    || die "failed to load the default NPU scenario matrix from tests/e2e/npu_offline_scenarios.py"
-fi
-log "scenario matrix: $(echo "$SCENARIO_SPECS" | wc -w) specs"
+# ---- 2. stage the benchmark script into the mounted project repo ----
+# The benchmark script lives in the dashboard repo, which is not mounted inside
+# the container. Copy it next to the legacy offline_beam_search_v1.py so the
+# container can invoke it through the shared $PROJECT_DIR mount.
+mkdir -p "$PROJECT_DIR/$(dirname "$BENCH_SCRIPT_REL")"
+cp "$script_dir/run_offline_benchmark_npu.py" "$PROJECT_DIR/$BENCH_SCRIPT_REL" \
+  || die "failed to copy run_offline_benchmark_npu.py into $PROJECT_DIR"
+log "staged benchmark script at $PROJECT_DIR/$BENCH_SCRIPT_REL"
 
 run_date="$(date +%F)"
 mkdir -p "$PROJECT_DIR/$RESULTS_REL"
@@ -134,9 +135,7 @@ for spec in $SCENARIO_SPECS; do
   batch="${spec%%:*}"; rest="${spec#*:}"
   beam="${rest%%:*}"; input="${rest##*:}"
   model_tag="$(basename "${MODEL_PATH%/}")"
-  # scenario_key the dashboard indexes on; sourced from the tested
-  # tests/e2e/npu_offline_scenarios.scenario_slug so the slug format has one owner.
-  slug="$(python3 -c "import sys; sys.path.insert(0, '$PROJECT_DIR'); from tests.e2e.npu_offline_scenarios import scenario_slug; print(scenario_slug('$spec'))" || die "invalid scenario spec: $spec")"
+  slug="b${batch}-bw${beam}-in${input}"                      # scenario_key the dashboard indexes on
   name="${model_tag}_batch${batch}_beam${beam}_input${input}" # matches the GPU result naming style
   log "=== scenario $spec -> $slug"
   mkdir -p "$PROJECT_DIR/$RESULTS_REL/$name"
