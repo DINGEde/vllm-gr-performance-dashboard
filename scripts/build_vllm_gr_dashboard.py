@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -300,6 +301,20 @@ def pipeline_version(scenario: dict[str, Any]) -> str:
     )
 
 
+def vllm_runtime_version(summary: dict[str, Any]) -> str:
+    runtime = summary["environment"].get("runtime")
+    version = runtime.get("vllm_version") if isinstance(runtime, dict) else None
+    return version.strip() if isinstance(version, str) else ""
+
+
+def dashboard_release(summary: dict[str, Any]) -> str:
+    if summary["environment"]["hardware"] == "L20" and re.match(
+        r"^0\.34(?:[.+-]|$)", vllm_runtime_version(summary)
+    ):
+        return "0.34"
+    return "historical"
+
+
 def discover_runs(source: Path) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
     for path in sorted(source.rglob(SUMMARY_NAME)):
@@ -319,8 +334,8 @@ def discover_runs(source: Path) -> list[dict[str, Any]]:
         ):
             candidates.append({"path": path.as_posix(), "summary": data, "phase_version": phase_version})
     # Keep the historical series across methodology revisions, but select only
-    # the newest available phase for each natural-day/scenario cell. The UI
-    # breaks the line where the measurement version changes.
+    # the newest available phase for each natural-day/scenario/release cell.
+    # The UI breaks the line where the measurement version changes.
     phase_rank = {version: index for index, version in enumerate(PHASE_VERSION_PREFERENCE)}
     selected: dict[tuple[str, ...], dict[str, Any]] = {}
     for item in candidates:
@@ -329,8 +344,14 @@ def discover_runs(source: Path) -> list[dict[str, Any]]:
         scenario_key = scenario.get("key", f"beam{scenario.get('n', 'unknown')}-legacy")
         pipeline = pipeline_version(scenario)
         runner = scenario.get("server_args", {}).get("model_runner", "v1")
-        key = (summary["run"]["date"], scenario_key, pipeline, runner,
-               summary["environment"]["hardware"])
+        key = (
+            summary["run"]["date"],
+            scenario_key,
+            pipeline,
+            runner,
+            summary["environment"]["hardware"],
+            dashboard_release(summary),
+        )
         previous = selected.get(key)
         item_rank = phase_rank.get(item["phase_version"], len(phase_rank))
         previous_rank = (
@@ -397,6 +418,15 @@ def build_payload(runs: list[dict[str, Any]]) -> dict[str, Any]:
     core_metrics = list(CORE_METRICS)
     active_diagnostic = active_diagnostic_metric_keys(summaries)
     diagnostic_metrics = [metric for metric in DIAGNOSTIC_METRICS if metric["key"] in active_diagnostic]
+    release_summaries: dict[str, list[dict[str, Any]]] = {"0.34": [], "historical": []}
+    for summary in summaries:
+        release_summaries[dashboard_release(summary)].append(summary)
+    diagnostic_metrics_by_release = {}
+    for release, members in release_summaries.items():
+        keys = active_diagnostic_metric_keys(members)
+        diagnostic_metrics_by_release[release] = [
+            metric for metric in DIAGNOSTIC_METRICS if metric["key"] in keys
+        ]
     return {
         "schema_version": "vllm-gr.dashboard.v1",
         "generated_from": SUMMARY_NAME,
@@ -416,6 +446,8 @@ def build_payload(runs: list[dict[str, Any]]) -> dict[str, Any]:
         ),
         "core_metrics": core_metrics,
         "diagnostic_metrics": diagnostic_metrics,
+        "diagnostic_metrics_by_release": diagnostic_metrics_by_release,
+        "vllm_034_versions": sorted({vllm_runtime_version(item) for item in release_summaries["0.34"]}),
         "metrics": core_metrics + diagnostic_metrics,
         "percentiles": list(PERCENTILES),
     }
@@ -448,6 +480,10 @@ def dashboard_markdown(has_runs: bool) -> str:
             intro,
             "",
             '<div class="vgr-dashboard" id="vgr-dashboard">',
+            '  <div class="vgr-release" id="vgr-release" hidden>',
+            '    <div><h2 id="vgr-release-title"></h2><p id="vgr-release-description" aria-live="polite"></p></div>',
+            '    <div class="vgr-control"><label for="vgr-release-select">vLLM version</label><select id="vgr-release-select"></select></div>',
+            '  </div>',
             '  <div class="vgr-toolbar">',
             '    <div class="vgr-control"><label for="vgr-model-runner">Model Runner</label><select id="vgr-model-runner"></select></div>',
             '    <div class="vgr-control"><label for="vgr-scenario">Scenario</label><select id="vgr-scenario"></select></div>',

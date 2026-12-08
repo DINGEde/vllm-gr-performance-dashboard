@@ -103,6 +103,11 @@
     return run.results?.diagnostic?.phase_definition?.version || phaseVersion(run);
   }
 
+  function vllmRuntimeVersion(run) {
+    const version = run.environment?.runtime?.vllm_version;
+    return typeof version === "string" ? version.trim() : "";
+  }
+
   function modelRunner(run) {
     return run.scenario?.server_args?.model_runner || "v1";
   }
@@ -157,7 +162,10 @@
     ].map(([label, value, hint]) => kpi(label, fmt(value?.mean), "ms", value ? `P50 ${fmt(value.p50)} ms · P90 ${fmt(value.p90)} ms · ${hint}` : hint)).join("");
     root.innerHTML = `
       <div class="vgr-hero-copy">
-        <div class="vgr-hero-label"><span>${escapeHtml(run.run.date)} · GPU L20</span></div>
+        <div class="vgr-hero-label">
+          <span>${escapeHtml(run.run.date)} · GPU L20</span>
+          ${vllmRuntimeVersion(run) ? `<span class="vgr-runtime-badge">vLLM ${escapeHtml(vllmRuntimeVersion(run))}</span>` : ""}
+        </div>
         <h2>${escapeHtml(run.scenario.name)}</h2>
         <p>${escapeHtml(run.model.id)} · ${escapeHtml(run.dataset.name)}</p>
         <div class="vgr-tags">
@@ -190,6 +198,7 @@
       ["Beam output mode", scenario.output_mode],
       ["Pipeline", pipelineVersion(run)],
       ["Model Runner", modelRunner(run).toUpperCase()],
+      ["vLLM version", vllmRuntimeVersion(run) || undefined],
       ["GPU", "L20"],
       ["Source change", sourceLabel(run)],
       ["Exact revision", run.source.git_sha],
@@ -913,6 +922,11 @@
     const root = document.getElementById("vgr-dashboard");
     if (!root) return;
     const scenarioSelect = document.getElementById("vgr-scenario");
+    if (!scenarioSelect) return;
+    const releasePanel = document.getElementById("vgr-release");
+    const releaseSelect = document.getElementById("vgr-release-select");
+    const releaseTitle = document.getElementById("vgr-release-title");
+    const releaseDescription = document.getElementById("vgr-release-description");
     const percentileSelect = document.getElementById("vgr-percentile");
     const runnerSelect = document.getElementById("vgr-model-runner");
     const count = document.getElementById("vgr-count");
@@ -930,29 +944,65 @@
     const config = document.getElementById("vgr-config");
     const history = document.getElementById("vgr-run-history");
     const repoBase = repositoryBase(data.runs);
-    let selectedId = data.runs.length ? data.runs[data.runs.length - 1].run.id : null;
-
-    scenarioSelect.innerHTML = ['<option value="all">All scenarios</option>', ...(data.scenarios || []).map((scenario) => `<option value="${escapeHtml(scenario.key)}">${escapeHtml(scenario.label)}</option>`)].join("");
-    // The customer profile row is a workload shape rather than a sweep point, so
-    // it stays selectable without replacing the historical default (the last
-    // sweep point) that returning visitors land on.
-    const standardScenarios = (data.scenarios || []).filter((scenario) => !scenario.customer);
-    if ((data.scenarios || []).length) {
-      const fallbackScenario = data.scenarios[data.scenarios.length - 1];
-      scenarioSelect.value = (standardScenarios[standardScenarios.length - 1] || fallbackScenario).key;
+    let selectedId = null;
+    const releaseRuns = { "0.34": [], historical: [] };
+    const releaseNames = { "0.34": "vLLM 0.34", historical: "Historical versions" };
+    const newVersions = new Set(data.vllm_034_versions || []);
+    for (const run of data.runs) {
+      const newRelease = run.environment?.hardware === "L20" && newVersions.has(vllmRuntimeVersion(run));
+      releaseRuns[newRelease ? "0.34" : "historical"].push(run);
+    }
+    const releases = ["0.34", "historical"].filter((key) => releaseRuns[key].length);
+    let releaseKey = releases[0] || "historical";
+    if (releaseSelect) {
+      releaseSelect.innerHTML = releases.map((key) => `<option value="${key}">${releaseNames[key]}</option>`).join("");
+      releaseSelect.value = releaseKey;
+      releasePanel.hidden = !releaseRuns["0.34"].length;
     }
     percentileSelect.innerHTML = data.percentiles.map((item) => `<option value="${escapeHtml(item)}">${escapeHtml(item.toUpperCase())}</option>`).join("");
     percentileSelect.value = "mean";
 
-    const runners = [...new Set(data.runs.map(modelRunner))].sort().reverse();
-    runnerSelect.innerHTML = runners.map((runner) =>
-      `<option value="${escapeHtml(runner)}">${escapeHtml(runner.toUpperCase())}</option>`
-    ).join("");
-    runnerSelect.value = runners[0] || "";
+    function runnerRuns() {
+      return releaseRuns[releaseKey].filter((run) => modelRunner(run) === runnerSelect.value);
+    }
+
+    function updateScenarios() {
+      const previousScenario = scenarioSelect.value;
+      const available = new Set(runnerRuns().map(scenarioKey));
+      const scenarios = (data.scenarios || []).filter((scenario) => available.has(scenario.key));
+      scenarioSelect.innerHTML = ['<option value="all">All scenarios</option>', ...scenarios.map((scenario) =>
+        `<option value="${escapeHtml(scenario.key)}">${escapeHtml(scenario.label)}</option>`
+      )].join("");
+      if (previousScenario === "all" || available.has(previousScenario)) {
+        scenarioSelect.value = previousScenario;
+        return;
+      }
+      const standardScenarios = scenarios.filter((scenario) => !scenario.customer);
+      scenarioSelect.value = (standardScenarios.at(-1) || scenarios.at(-1))?.key || "all";
+    }
+
+    function updateRelease() {
+      const runs = releaseRuns[releaseKey];
+      root.dataset.release = releaseKey;
+      if (releaseTitle && releaseDescription && runs.length) {
+        const latestDate = runs.at(-1).run.date;
+        const latestScenarios = new Set(runs.filter((run) => run.run.date === latestDate).map(scenarioKey));
+        releaseTitle.textContent = releaseKey === "0.34" ? "vLLM 0.34 · GPU L20" : "Historical L20 results";
+        releaseDescription.textContent = `${latestScenarios.size} scenario${latestScenarios.size === 1 ? "" : "s"} · ${latestDate}`;
+      }
+      const previousRunner = runnerSelect.value;
+      const runners = [...new Set(runs.map(modelRunner))].sort().reverse();
+      runnerSelect.innerHTML = runners.map((runner) =>
+        `<option value="${escapeHtml(runner)}">${escapeHtml(runner.toUpperCase())}</option>`
+      ).join("");
+      runnerSelect.value = runners.includes(previousRunner) ? previousRunner : (runners[0] || "");
+      selectedId = null;
+      updateScenarios();
+      refresh();
+    }
 
     function filteredRuns() {
-      return data.runs.filter((run) => modelRunner(run) === runnerSelect.value
-        && (scenarioSelect.value === "all" || scenarioKey(run) === scenarioSelect.value));
+      return runnerRuns().filter((run) => scenarioSelect.value === "all" || scenarioKey(run) === scenarioSelect.value);
     }
 
     function selectedRun(runs) {
@@ -965,12 +1015,13 @@
       if (selected) selectedId = selected.run.id;
       const percentile = percentileSelect.value;
       const statLabel = percentile.toUpperCase();
+      const diagnosticMetrics = data.diagnostic_metrics_by_release?.[releaseKey] || data.diagnostic_metrics;
       count.textContent = `${runs.length} run${runs.length === 1 ? "" : "s"} shown`;
       coreTrendsTitle.textContent = `${data.core_metrics.length} core metric trends · ${statLabel}`;
-      diagnosticTrendsTitle.textContent = `${data.diagnostic_metrics.length} compute and diagnostic trends · ${statLabel}`;
+      diagnosticTrendsTitle.textContent = `${diagnosticMetrics.length} compute and diagnostic trends · ${statLabel}`;
       missHitTitle.textContent = `Prefill and Decode Miss/Hit breakdown · ${statLabel}`;
       renderTrendGrid(coreTrendGrid, runs, percentile, data.core_metrics);
-      renderTrendGrid(diagnosticTrendGrid, runs, percentile, data.diagnostic_metrics);
+      renderTrendGrid(diagnosticTrendGrid, runs, percentile, diagnosticMetrics);
       renderMissHitBreakdown(missHitBreakdown, selected, percentile);
       renderLatest(latest, selected);
       renderDailyChange(dailyChange, selected);
@@ -986,8 +1037,16 @@
       }, repoBase);
     }
 
-    [scenarioSelect, percentileSelect, runnerSelect].forEach((control) => control.addEventListener("change", refresh));
-    refresh();
+    [scenarioSelect, percentileSelect].forEach((control) => control.addEventListener("change", refresh));
+    runnerSelect.addEventListener("change", () => {
+      updateScenarios();
+      refresh();
+    });
+    releaseSelect?.addEventListener("change", () => {
+      releaseKey = releaseSelect.value;
+      updateRelease();
+    });
+    updateRelease();
   }
 
   async function boot() {

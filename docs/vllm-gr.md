@@ -3,6 +3,10 @@
 Daily offline beam-search performance on GPU `L20`. The dashboard shows only offline results captured on or after 2026-09-01 and preserves established-metric history across measurement revisions. Dashed trend segments indicate measurement or sampling changes.
 
 <div class="vgr-dashboard" id="vgr-dashboard">
+  <div class="vgr-release" id="vgr-release" hidden>
+    <div><h2 id="vgr-release-title"></h2><p id="vgr-release-description" aria-live="polite"></p></div>
+    <div class="vgr-control"><label for="vgr-release-select">vLLM version</label><select id="vgr-release-select"></select></div>
+  </div>
   <div class="vgr-toolbar">
     <div class="vgr-control"><label for="vgr-model-runner">Model Runner</label><select id="vgr-model-runner"></select></div>
     <div class="vgr-control"><label for="vgr-scenario">Scenario</label><select id="vgr-scenario"></select></div>
