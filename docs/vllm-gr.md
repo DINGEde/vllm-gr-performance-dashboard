@@ -1,12 +1,8 @@
 # vllm-gr Performance
 
-Daily offline beam-search performance on GPU `L20`. The dashboard shows only offline results captured on or after 2026-09-01 and preserves established-metric history across measurement revisions. Dashed trend segments indicate measurement or sampling changes.
+Daily offline beam-search performance on GPU `L20`. The dashboard shows only offline results captured on or after 2026-09-01 and preserves established-metric history across measurement revisions.
 
 <div class="vgr-dashboard" id="vgr-dashboard">
-  <div class="vgr-release" id="vgr-release" hidden>
-    <div><h2 id="vgr-release-title"></h2><p id="vgr-release-description" aria-live="polite"></p></div>
-    <div class="vgr-control"><label for="vgr-release-select">vLLM version</label><select id="vgr-release-select"></select></div>
-  </div>
   <div class="vgr-toolbar">
     <div class="vgr-control"><label for="vgr-model-runner">Model Runner</label><select id="vgr-model-runner"></select></div>
     <div class="vgr-control"><label for="vgr-scenario">Scenario</label><select id="vgr-scenario"></select></div>
@@ -22,7 +18,7 @@ Daily offline beam-search performance on GPU `L20`. The dashboard shows only off
     <div id="vgr-miss-hit-breakdown" aria-live="polite"></div>
   </section>
   <section class="vgr-section">
-    <div class="vgr-section-head"><div><p class="vgr-kicker">Established metrics</p><h2 id="vgr-core-trends-title">Core performance history</h2></div><p>Solid line: same measurement version. Dashed line: measurement or sampling changed; compare with caution.</p></div>
+    <div class="vgr-section-head"><div><p class="vgr-kicker">Established metrics</p><h2 id="vgr-core-trends-title">Core performance history</h2></div><p>Purple diamonds and dashed lines identify vLLM 0.34. Dotted segments mark a measurement-version change.</p></div>
     <div class="vgr-trend-grid" id="vgr-core-trend-grid" aria-live="polite"></div>
   </section>
   <section class="vgr-section">

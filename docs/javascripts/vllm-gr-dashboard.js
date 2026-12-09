@@ -108,6 +108,14 @@
     return typeof version === "string" ? version.trim() : "";
   }
 
+  function isVllm034(run) {
+    return run.environment?.hardware === "L20" && /^0\.34(?:[.+-]|$)/.test(vllmRuntimeVersion(run));
+  }
+
+  function trendSeriesLabel(run) {
+    return `${isVllm034(run) ? "vLLM 0.34" : "Historical"} · ${pipelineLabel(run)}`;
+  }
+
   function modelRunner(run) {
     return run.scenario?.server_args?.model_runner || "v1";
   }
@@ -284,39 +292,53 @@
       grid.push(`<line x1="${left}" y1="${yy}" x2="${width - right}" y2="${yy}" class="vgr-grid-line"/>`);
       grid.push(`<text x="${left - 12}" y="${yy + 4}" text-anchor="end" class="vgr-axis-label">${escapeHtml(fmt(value))}</text>`);
     }
+    const hasLegacyPipeline = points.some(({ run }) => !isVllm034(run) && pipelineVersion(run) === LEGACY_PIPELINE);
+    function seriesStyle(run) {
+      if (isVllm034(run)) return " is-vllm-034";
+      return hasLegacyPipeline && pipelineVersion(run) !== LEGACY_PIPELINE ? " is-historical-persistent" : "";
+    }
+
     const grouped = new Map();
-    points.forEach((point) => {
-      const key = pipelineKey(point.run);
+    const legendSeries = new Map();
+    for (const point of points) {
+      const versions = JSON.stringify([isVllm034(point.run), pipelineKey(point.run)]);
+      const key = JSON.stringify([versions, scenarioKey(point.run)]);
       if (!grouped.has(key)) grouped.set(key, []);
       grouped.get(key).push(point);
-    });
-    const series = [...grouped.entries()].sort(([leftKey], [rightKey]) => {
-      const leftLegacy = leftKey.startsWith(`${LEGACY_PIPELINE}:`) ? 0 : 1;
-      const rightLegacy = rightKey.startsWith(`${LEGACY_PIPELINE}:`) ? 0 : 1;
-      return leftLegacy - rightLegacy || leftKey.localeCompare(rightKey);
-    });
-    const segments = series.map(([, seriesPoints], seriesIndex) => {
+      legendSeries.set(versions, point.run);
+    }
+    const series = [...grouped.values()].sort(([first], [second]) => Number(isVllm034(first.run)) - Number(isVllm034(second.run)));
+    const segments = series.map((seriesPoints) => {
       seriesPoints.sort((a, b) => a.run.run.date.localeCompare(b.run.run.date));
       return seriesPoints.slice(1).map((point, index) => {
         const previous = seriesPoints[index];
+        const style = seriesStyle(point.run);
         const changed = metricSeriesVersion(previous.run, meta.measurement) !== metricSeriesVersion(point.run, meta.measurement);
-        return `<line x1="${x(previous.run.run.date)}" y1="${y(previous.value)}" x2="${x(point.run.run.date)}" y2="${y(point.value)}" class="vgr-trend-line is-series-${seriesIndex}"${changed ? ' stroke-dasharray="6 5"' : ""}><title>${changed ? "Measurement version changed within this pipeline" : pipelineLabel(point.run)}</title></line>`;
+        const description = changed ? "Measurement version changed within this series" : trendSeriesLabel(point.run);
+        return `<line x1="${x(previous.run.run.date)}" y1="${y(previous.value)}" x2="${x(point.run.run.date)}" y2="${y(point.value)}" class="vgr-trend-line${style}${changed ? " is-method-change" : ""}"><title>${escapeHtml(description)}</title></line>`;
       }).join("");
     }).join("");
-    const marks = series.map(([, seriesPoints], seriesIndex) => seriesPoints.map((point) => {
+    const showValueLabels = new Set(points.map((point) => scenarioKey(point.run))).size === 1;
+    const marks = series.map((seriesPoints) => seriesPoints.map((point) => {
       const xx = x(point.run.run.date);
       const yy = y(point.value);
-      const title = `${point.run.run.date} · ${pipelineLabel(point.run)} · ${sourceLabel(point.run)} · ${metricSeriesVersion(point.run, meta.measurement)} · ${fmt(point.value)} ${meta.unit}`;
-      const marker = seriesIndex === 0
-        ? `<circle cx="${xx}" cy="${yy}" r="6"><title>${escapeHtml(title)}</title></circle>`
-        : `<rect x="${xx - 5.5}" y="${yy - 5.5}" width="11" height="11" transform="rotate(45 ${xx} ${yy})"><title>${escapeHtml(title)}</title></rect>`;
-      const valueLabel = labeledDates.has(point.run.run.date)
-        ? `<text x="${xx}" y="${yy + (modelRunner(point.run) === "v2" ? 22 : -13)}" text-anchor="middle" class="vgr-value-label">${escapeHtml(fmt(point.value))}</text>`
+      const release = isVllm034(point.run);
+      const version = vllmRuntimeVersion(point.run);
+      const title = [point.run.run.date, point.run.scenario.name, version ? `vLLM ${version}` : "Version unrecorded",
+        pipelineLabel(point.run), sourceLabel(point.run), metricSeriesVersion(point.run, meta.measurement), `${fmt(point.value)} ${meta.unit}`].join(" · ");
+      const marker = release
+        ? `<polygon points="${xx},${yy - 9} ${xx + 9},${yy} ${xx},${yy + 9} ${xx - 9},${yy}"><title>${escapeHtml(title)}</title></polygon>`
+        : `<circle cx="${xx}" cy="${yy}" r="5"><title>${escapeHtml(title)}</title></circle>`;
+      const valueLabel = showValueLabels && labeledDates.has(point.run.run.date)
+        ? `<text x="${xx}" y="${yy + (release ? -14 : 22)}" text-anchor="middle" class="vgr-value-label">${escapeHtml(fmt(point.value))}</text>`
         : "";
-      return `<g class="vgr-point is-series-${seriesIndex}">${marker}${valueLabel}</g>`;
+      return `<g class="vgr-point${seriesStyle(point.run)}">${marker}${valueLabel}</g>`;
     }).join("")).join("");
     const xLabels = labelIndexes.map((index) => `<text x="${x(dates[index])}" y="${height - 58}" text-anchor="middle" class="vgr-axis-label">${escapeHtml(dates[index].slice(5))}</text>`).join("");
-    const legend = series.map(([, seriesPoints], index) => `<g transform="translate(${left + index * 220}, ${height - 34})" class="vgr-series-legend is-series-${index}"><line x1="0" y1="0" x2="24" y2="0" class="vgr-trend-line is-series-${index}"/><text x="31" y="4" class="vgr-axis-label">${escapeHtml(pipelineLabel(seriesPoints[0].run))}</text></g>`).join("");
+    const legend = [...legendSeries.values()].sort((a, b) => Number(isVllm034(a)) - Number(isVllm034(b)))
+      .map((run, index) => {
+        return `<g transform="translate(${left + index * 224}, ${height - 34})" class="vgr-series-legend"><line x1="0" y1="0" x2="24" y2="0" class="vgr-trend-line${seriesStyle(run)}"/><text x="31" y="4" class="vgr-axis-label">${escapeHtml(trendSeriesLabel(run))}</text></g>`;
+      }).join("");
     return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(meta.label)} ${escapeHtml(percentile)} daily trend"><text x="18" y="${top + plotH / 2}" transform="rotate(-90 18 ${top + plotH / 2})" text-anchor="middle" class="vgr-axis-title">${escapeHtml(meta.label)} (${escapeHtml(meta.unit)})</text>${grid.join("")}${segments}${marks}${xLabels}${legend}<text x="${left + plotW / 2}" y="${height - 4}" text-anchor="middle" class="vgr-axis-title">Run date</text></svg>`;
   }
 
@@ -911,7 +933,7 @@
     }
     root.innerHTML = `<div class="vgr-run-list">${runs.slice().reverse().map((run) => {
       const active = run.run.id === selectedId ? " is-active" : "";
-      return `<div class="vgr-run-row${active}"><button type="button" class="vgr-run-select" data-run-id="${escapeHtml(run.run.id)}"><span class="vgr-run-date">${escapeHtml(run.run.date)}</span><span class="vgr-run-main"><strong>${escapeHtml(run.scenario.name)}</strong><small>${escapeHtml(pipelineLabel(run))} · ${escapeHtml(sourceLabel(run))} · ${escapeHtml(run.dataset.kind)} · GPU L20</small></span><span class="vgr-run-result">${escapeHtml(run.results.requests.completed)}/${escapeHtml(run.scenario.num_prompts)}</span></button>${runSourceLinks(run, repoBase)}</div>`;
+      return `<div class="vgr-run-row${active}"><button type="button" class="vgr-run-select" data-run-id="${escapeHtml(run.run.id)}"><span class="vgr-run-date">${escapeHtml(run.run.date)}</span><span class="vgr-run-main"><strong>${escapeHtml(run.scenario.name)}</strong><small>${escapeHtml(pipelineLabel(run))} · ${escapeHtml(sourceLabel(run))} · ${escapeHtml(run.dataset.kind)} · GPU L20${vllmRuntimeVersion(run) ? ` · vLLM ${escapeHtml(vllmRuntimeVersion(run))}` : ""}</small></span><span class="vgr-run-result">${escapeHtml(run.results.requests.completed)}/${escapeHtml(run.scenario.num_prompts)}</span></button>${runSourceLinks(run, repoBase)}</div>`;
     }).join("")}</div>`;
     root.querySelectorAll(".vgr-run-select").forEach((button) => {
       button.addEventListener("click", () => onSelect(button.getAttribute("data-run-id")));
@@ -923,10 +945,6 @@
     if (!root) return;
     const scenarioSelect = document.getElementById("vgr-scenario");
     if (!scenarioSelect) return;
-    const releasePanel = document.getElementById("vgr-release");
-    const releaseSelect = document.getElementById("vgr-release-select");
-    const releaseTitle = document.getElementById("vgr-release-title");
-    const releaseDescription = document.getElementById("vgr-release-description");
     const percentileSelect = document.getElementById("vgr-percentile");
     const runnerSelect = document.getElementById("vgr-model-runner");
     const count = document.getElementById("vgr-count");
@@ -945,30 +963,27 @@
     const history = document.getElementById("vgr-run-history");
     const repoBase = repositoryBase(data.runs);
     let selectedId = null;
-    const releaseRuns = { "0.34": [], historical: [] };
-    const releaseNames = { "0.34": "vLLM 0.34", historical: "Historical versions" };
-    const newVersions = new Set(data.vllm_034_versions || []);
-    for (const run of data.runs) {
-      const newRelease = run.environment?.hardware === "L20" && newVersions.has(vllmRuntimeVersion(run));
-      releaseRuns[newRelease ? "0.34" : "historical"].push(run);
-    }
-    const releases = ["0.34", "historical"].filter((key) => releaseRuns[key].length);
-    let releaseKey = releases[0] || "historical";
-    if (releaseSelect) {
-      releaseSelect.innerHTML = releases.map((key) => `<option value="${key}">${releaseNames[key]}</option>`).join("");
-      releaseSelect.value = releaseKey;
-      releasePanel.hidden = !releaseRuns["0.34"].length;
-    }
+    const diagnosticMetrics = [...new Map([...data.diagnostic_metrics, ...Object.values(data.diagnostic_metrics_by_release || {}).flat()]
+      .map((metric) => [metric.key, metric])).values()];
     percentileSelect.innerHTML = data.percentiles.map((item) => `<option value="${escapeHtml(item)}">${escapeHtml(item.toUpperCase())}</option>`).join("");
     percentileSelect.value = "mean";
 
+    const runners = [...new Set(data.runs.map(modelRunner))].sort().reverse();
+    runnerSelect.innerHTML = runners.map((runner) =>
+      `<option value="${escapeHtml(runner)}">${escapeHtml(runner.toUpperCase())}</option>`
+    ).join("");
+    runnerSelect.value = runners[0] || "";
+
     function runnerRuns() {
-      return releaseRuns[releaseKey].filter((run) => modelRunner(run) === runnerSelect.value);
+      return data.runs.filter((run) => modelRunner(run) === runnerSelect.value);
     }
 
     function updateScenarios() {
       const previousScenario = scenarioSelect.value;
-      const available = new Set(runnerRuns().map(scenarioKey));
+      const runs = runnerRuns();
+      const available = new Set(runs.map(scenarioKey));
+      const historical = new Set(runs.filter((run) => !isVllm034(run)).map(scenarioKey));
+      const vllm034 = new Set(runs.filter(isVllm034).map(scenarioKey));
       const scenarios = (data.scenarios || []).filter((scenario) => available.has(scenario.key));
       scenarioSelect.innerHTML = ['<option value="all">All scenarios</option>', ...scenarios.map((scenario) =>
         `<option value="${escapeHtml(scenario.key)}">${escapeHtml(scenario.label)}</option>`
@@ -978,27 +993,8 @@
         return;
       }
       const standardScenarios = scenarios.filter((scenario) => !scenario.customer);
-      scenarioSelect.value = (standardScenarios.at(-1) || scenarios.at(-1))?.key || "all";
-    }
-
-    function updateRelease() {
-      const runs = releaseRuns[releaseKey];
-      root.dataset.release = releaseKey;
-      if (releaseTitle && releaseDescription && runs.length) {
-        const latestDate = runs.at(-1).run.date;
-        const latestScenarios = new Set(runs.filter((run) => run.run.date === latestDate).map(scenarioKey));
-        releaseTitle.textContent = releaseKey === "0.34" ? "vLLM 0.34 · GPU L20" : "Historical L20 results";
-        releaseDescription.textContent = `${latestScenarios.size} scenario${latestScenarios.size === 1 ? "" : "s"} · ${latestDate}`;
-      }
-      const previousRunner = runnerSelect.value;
-      const runners = [...new Set(runs.map(modelRunner))].sort().reverse();
-      runnerSelect.innerHTML = runners.map((runner) =>
-        `<option value="${escapeHtml(runner)}">${escapeHtml(runner.toUpperCase())}</option>`
-      ).join("");
-      runnerSelect.value = runners.includes(previousRunner) ? previousRunner : (runners[0] || "");
-      selectedId = null;
-      updateScenarios();
-      refresh();
+      const shared = standardScenarios.filter(({ key }) => historical.has(key) && vllm034.has(key));
+      scenarioSelect.value = (shared.at(-1) || standardScenarios.at(-1) || scenarios.at(-1))?.key || "all";
     }
 
     function filteredRuns() {
@@ -1015,7 +1011,6 @@
       if (selected) selectedId = selected.run.id;
       const percentile = percentileSelect.value;
       const statLabel = percentile.toUpperCase();
-      const diagnosticMetrics = data.diagnostic_metrics_by_release?.[releaseKey] || data.diagnostic_metrics;
       count.textContent = `${runs.length} run${runs.length === 1 ? "" : "s"} shown`;
       coreTrendsTitle.textContent = `${data.core_metrics.length} core metric trends · ${statLabel}`;
       diagnosticTrendsTitle.textContent = `${diagnosticMetrics.length} compute and diagnostic trends · ${statLabel}`;
@@ -1042,11 +1037,8 @@
       updateScenarios();
       refresh();
     });
-    releaseSelect?.addEventListener("change", () => {
-      releaseKey = releaseSelect.value;
-      updateRelease();
-    });
-    updateRelease();
+    updateScenarios();
+    refresh();
   }
 
   async function boot() {
