@@ -32,7 +32,7 @@ set -u -o pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 DASHBOARD_DIR="${DASHBOARD_DIR:-/home/wangwei/vllm-gr/vllm-gr-performance-dashboard}"
 PROJECT_DIR="${PROJECT_DIR:-/home/wangwei/vllm-gr/vllm-gr}"   # vllm-gr repo root (host side)
-CONTAINER_NAME="${CONTAINER_NAME:-vllm-gr-npu3}"
+CONTAINER_NAME="${CONTAINER_NAME:-vllm-gr-npu4}"
 CONTAINER_WORKDIR="${CONTAINER_WORKDIR:-/home/wangwei/vllm-gr/vllm-gr}"  # repo mount point inside the container (same path as host)
 MODEL_PATH="${MODEL_PATH:-/home/wangwei/vllm-gr/models/OneRec-1.7B/}"
 CATALOG="${CATALOG:-/home/wangwei/vllm-gr/models/video_constraint_triples.json}"  # fixed external path (mounted into the container at the same path); survives git pull/checkout
