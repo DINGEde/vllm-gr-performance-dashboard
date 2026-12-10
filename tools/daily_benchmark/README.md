@@ -31,7 +31,7 @@
 - **Worker CPU 计时**：V2 使用相同 batch 和 beam 配置单独采集。手动运行 V1 时，多 batch 行仍跳过 Worker 探针。
 - 多 batch 的 `results.samples`（`e2el_ms` / `output_tokens`）按请求展开：一个逻辑 batch 内的请求同时完成、共享同一个墙钟，所以把每次调用的样本重复 `batch_size` 次就是逐请求的分布，任何分位数都不变。
 
-runner 不切换分支、不读工作树里的代码：它 `git fetch origin main` 后对 `refs/remotes/origin/main` 那个 commit 做归档并测量。所以工作树停在别的分支上没关系，**但**约束表（见下）是从工作树读的，这一点是个例外。
+GPU runner 默认直接从 [vllm-project/vllm-gr](https://github.com/vllm-project/vllm-gr) 获取 `main`，然后归档并测量获取到的提交。拉取失败会中止任务。runner 不切换工作树分支，约束表仍从工作树读取（见下）。
 
 ### 客户典型场景行（`1024:4096:4:customer`）
 
@@ -230,14 +230,15 @@ vi benchmark.env
 | `DIAGNOSTIC_PROMPTS` | `20` | |
 | `WORKER_DIAGNOSTIC_PROMPTS` | `20` | 每场景 worker 诊断的样本数；实际取 `max(本值, DIAGNOSTIC_PROMPTS)`。必须是正整数。 |
 | `VLLM_GR_PREFILL_GRAPH_KV_BOUND` | `4096` | 引擎侧 prefill graph 的 bound。 |
-| `SOURCE_BRANCH` | `main` | 被测量代码的分支。runner `git fetch origin "$SOURCE_BRANCH"` 后只测量该 ref 的 commit。 |
+| `SOURCE_REPOSITORY` | `https://github.com/vllm-project/vllm-gr` | 被测 vllm-gr 仓库的 URL。测试 fork 时在这里指定该 fork。 |
+| `SOURCE_BRANCH` | `main` | 从 `SOURCE_REPOSITORY` 获取的分支。 |
 | `VLLM_GR_PREFILL_GRAPH_MAX_BUCKET` | `8192` | 引擎默认的 Prefill 捕获网格上限；`batch_size × input_length` 超出时 runner 按场景自动加宽（客户行是 16384）。 |
 | `VLLM_GR_PREFILL_GRAPH_BUCKET_STEP` | `128` | 上述网格的步长，场景需求按它向上取整。 |
 | `AUTO_RESTART_CONTAINER` | `1` | 见「GPU 自动恢复」。 |
 | `CRON_SCHEDULE` | `30 2 * * *` | |
 | `CRON_LOG` | 无 | cron 输出重定向到这个文件。 |
 
-**`PROJECT_DIR` 现在是必填项，这一点变了。** `daily_runner.sh:11-12` 在它未设时会退回 `$script_dir/../..`。这些脚本以前就住在 vllm-gr 检出里，这个退路是对的；现在它们住在看板仓库里，同一个退路会指向**看板仓库**，于是 runner 会拿看板仓库去 `fetch origin main`（失败），并往它里面建 `results/daily/`（让发布步骤从此一直拒绝运行）。`preflight.sh` 会显式拦下这种情况。
+在 `benchmark.env` 中设置 `PROJECT_DIR`，指向 benchmark 容器挂载的 vllm-gr 检出目录。直接运行已部署到 vllm-gr 检出的脚本时，runner 可以从脚本位置推断此目录。
 
 ### 换机器时必须改的地方
 

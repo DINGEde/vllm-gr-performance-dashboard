@@ -10,6 +10,11 @@ fi
 
 default_project_dir="$(cd -- "$script_dir/../.." && pwd -P)"
 project_dir="${PROJECT_DIR:-$default_project_dir}"
+if [[ -z "${PROJECT_DIR:-}" && ! -d "$project_dir/vllm_gr" ]]; then
+  echo "Set PROJECT_DIR to the vLLM-GR checkout mounted in the benchmark container" >&2
+  exit 2
+fi
+source_repository="${SOURCE_REPOSITORY:-https://github.com/vllm-project/vllm-gr}"
 source_branch="${SOURCE_BRANCH:-main}"
 if [[ -n "${SOURCE_SHA:-}" && ! "$SOURCE_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
   echo "SOURCE_SHA must be a full 40-character commit SHA" >&2
@@ -164,10 +169,13 @@ fi
 # The checkout may be used for experiments. Benchmark only the fetched remote
 # ref and archive that exact commit, without switching branches or reading
 # tracked working-tree files as runtime source.
-git -C "$project_dir" fetch origin "$source_branch"
-remote_ref="refs/remotes/origin/$source_branch"
+remote_ref="refs/vllm-gr-benchmark/$source_branch"
+git -C "$project_dir" fetch -- "$source_repository" "+refs/heads/$source_branch:$remote_ref"
 git_branch="$source_branch"
 git_sha="$(git -C "$project_dir" rev-parse --verify "${SOURCE_SHA:-$remote_ref}^{commit}")"
+if [[ "$source_repository" == https://github.com/vllm-project/vllm-gr && "$source_branch" == main && -z "${SOURCE_SHA:-}" ]]; then
+  printf 'Official vLLM-GR main fetched at %s: %s\n' "$(date -u +%FT%TZ)" "$git_sha"
+fi
 git_short="${git_sha:0:8}"
 git_subject="$(git -C "$project_dir" log -1 --format=%s "$git_sha")"
 if [[ "$max_concurrency" != 1 ]]; then
@@ -195,6 +203,7 @@ python3 "$script_dir/collect_daily_changes.py" \
   --current-sha "$git_sha" \
   --current-date "$run_date" \
   --branch "$git_branch" \
+  --repository-url "${source_repository%.git}" \
   --output "$source_change_file"
 
 scenario_specs=()
