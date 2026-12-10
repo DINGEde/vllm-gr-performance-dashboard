@@ -981,11 +981,16 @@
     function updateScenarios() {
       const previousScenario = scenarioSelect.value;
       const runs = runnerRuns();
-      const available = new Set(runs.map(scenarioKey));
+      const available = new Map();
+      for (const run of runs) {
+        const key = scenarioKey(run);
+        available.set(key, Math.max(available.get(key) ?? 1, batchSize(run)));
+      }
       const historical = new Set(runs.filter((run) => !isVllm034(run)).map(scenarioKey));
       const vllm034 = new Set(runs.filter(isVllm034).map(scenarioKey));
       const scenarios = (data.scenarios || []).filter((scenario) => available.has(scenario.key));
-      scenarioSelect.innerHTML = ['<option value="all">All scenarios</option>', ...scenarios.map((scenario) =>
+      const orderedScenarios = [...scenarios].sort((a, b) => available.get(a.key) - available.get(b.key));
+      scenarioSelect.innerHTML = ['<option value="all">All scenarios</option>', ...orderedScenarios.map((scenario) =>
         `<option value="${escapeHtml(scenario.key)}">${escapeHtml(scenario.label)}</option>`
       )].join("");
       if (previousScenario === "all" || available.has(previousScenario)) {
