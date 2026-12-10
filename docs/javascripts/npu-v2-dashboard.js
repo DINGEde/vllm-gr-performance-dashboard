@@ -1,8 +1,9 @@
 (function () {
   // ------------------------------------------------------ device toggle ----
-  // Three-button GPU / NPU / NPU V2 switch injected on the v2 NPU page only.
-  // The GPU and legacy NPU pages render the same three-button toggle from
-  // npu-dashboard.js, so the two NPU dashboards never overwrite one another.
+  // Two-button GPU / NPU switch injected on the NPU page only (this page is the
+  // former "v2" dashboard, now the canonical NPU page). The GPU page renders the
+  // same two-button toggle from npu-dashboard.js, so the two dashboards never
+  // overwrite one another. The legacy NPU page is hidden from navigation.
   function siblingPageUrl(name) {
     const path = window.location.pathname;
     if (/\/[^/]*\.html$/i.test(path)) return name + ".html";
@@ -14,11 +15,10 @@
     if (!root) return false;
     const buttons = [
       ["gpu", "vllm-gr", "GPU"],
-      ["npu", "npu-vllm-gr", "NPU"],
-      ["npu-v2", "npu-vllm-gr-v2", "NPU V2"],
+      ["npu", "npu-vllm-gr-v2", "NPU"],
     ].map(
       ([device, page, label]) =>
-        `<button type="button" class="npu-device-btn${device === "npu-v2" ? " is-active" : ""}" data-page="${page}">${label}</button>`
+        `<button type="button" class="npu-device-btn${device === "npu" ? " is-active" : ""}" data-page="${page}">${label}</button>`
     ).join("");
     root.insertAdjacentHTML(
       "afterbegin",

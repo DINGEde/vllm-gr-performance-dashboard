@@ -1,4 +1,4 @@
-# vllm-gr NPU Performance
+# npu Batch latency
 
 Daily offline single-batch performance on Ascend `910B1` NPU, measured with the offline Beam Search benchmark (`--constraint-backend npu --execution graph`). Each scenario keeps one point per calendar day and the snapshot retains the most recent 30 days, so the trend charts show how batch latency fluctuates across days.
 

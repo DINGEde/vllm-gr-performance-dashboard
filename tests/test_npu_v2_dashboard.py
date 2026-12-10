@@ -247,9 +247,14 @@ def test_stage_figure_is_mean_only_and_additive(tmp_path: Path) -> None:
 @pytest.mark.cpu_test
 def test_mkdocs_registers_v2_assets_with_cache_buster() -> None:
     mkdocs_yml = (WORKTREE / "mkdocs.yml").read_text(encoding="utf-8")
-    # Nav keeps the legacy NPU page and adds the v2 page.
-    assert "NPU vllm-gr Performance: npu-vllm-gr.md" in mkdocs_yml
-    assert "NPU vllm-gr Performance (v2): npu-vllm-gr-v2.md" in mkdocs_yml
+    # Nav shows the GPU page and the v2 NPU page (now the only visible NPU
+    # page); the legacy NPU page is hidden from the nav.
+    assert "vllm-gr Performance: vllm-gr.md" in mkdocs_yml
+    assert "vllm-gr NPU Performance: npu-vllm-gr-v2.md" in mkdocs_yml
+    assert "NPU vllm-gr Performance: npu-vllm-gr.md" not in mkdocs_yml
+    assert "NPU vllm-gr Performance (v2): npu-vllm-gr-v2.md" not in mkdocs_yml
+    assert "not_in_nav:" in mkdocs_yml
+    assert "npu-vllm-gr.md" in mkdocs_yml
     for asset in ("npu-v2-dashboard.js", "npu-v2-dashboard.css"):
         entries = [line for line in mkdocs_yml.splitlines() if asset in line]
         assert len(entries) == 1 and re.search(r"\?v=\d{8}-\d+", entries[0]), entries
@@ -257,7 +262,7 @@ def test_mkdocs_registers_v2_assets_with_cache_buster() -> None:
     # renderer code under a new query string. Both the renderer script and the
     # stylesheet carry today's cache-buster; bump them together when either one
     # changes.
-    assert "npu-v2-dashboard.js?v=20261126-1" in mkdocs_yml
+    assert "npu-v2-dashboard.js?v=20261210-2" in mkdocs_yml
     assert "npu-v2-dashboard.css?v=20261119-2" in mkdocs_yml
 
 

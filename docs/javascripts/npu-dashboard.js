@@ -1,13 +1,13 @@
 (function () {
   // ------------------------------------------------------ device toggle ----
-  // Pure text GPU / NPU / NPU V2 switch. Injected at runtime on the GPU and
-  // legacy NPU pages so the generated .md pages never need to be modified. The
-  // v2 NPU page renders the same three-button toggle from npu-v2-dashboard.js
-  // (its own file), so the two NPU pages stay independent.
+  // Pure text GPU / NPU switch. Injected at runtime on the GPU page so the
+  // generated .md pages never need to be modified. "NPU" now points at the v2
+  // NPU page (npu-vllm-gr-v2); the legacy NPU page is hidden. The v2 NPU page
+  // renders the same two-button toggle from npu-v2-dashboard.js (its own file),
+  // so the two pages stay independent.
   const DEVICE_PAGES = [
     { key: "gpu", label: "GPU", page: "vllm-gr" },
-    { key: "npu", label: "NPU", page: "npu-vllm-gr" },
-    { key: "npu-v2", label: "NPU V2", page: "npu-vllm-gr-v2" },
+    { key: "npu", label: "NPU", page: "npu-vllm-gr-v2" },
   ];
   const INJECT_ROOTS = { gpu: "vgr-dashboard", npu: "npu-dashboard" };
 

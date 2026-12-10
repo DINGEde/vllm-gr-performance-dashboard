@@ -1,4 +1,4 @@
-# vllm-gr NPU Performance (v2)
+# vllm-gr NPU Performance
 
 Daily offline beam-search performance on Ascend `910B1` NPU. The dashboard shows only raw.v2 results (the canonical paired cold-miss / warm-hit protocol) and aligns with the GPU dashboard's sections and metric wording. NPU device spans are a hardware-unvalidated first draft of `torch.npu.Event` timing; compare them with the GPU columns with caution.
 

@@ -111,7 +111,7 @@ def dashboard_markdown(has_runs: bool) -> str:
     if not has_runs:
         return "\n".join(
             [
-                "# vllm-gr NPU Performance (v2)",
+                "# vllm-gr NPU Performance",
                 "",
                 intro,
                 "",
@@ -124,7 +124,7 @@ def dashboard_markdown(has_runs: bool) -> str:
         )
     return "\n".join(
         [
-            "# vllm-gr NPU Performance (v2)",
+            "# vllm-gr NPU Performance",
             "",
             intro,
             "",
