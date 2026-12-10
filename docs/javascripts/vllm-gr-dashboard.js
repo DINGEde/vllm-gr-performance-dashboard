@@ -989,10 +989,7 @@
       const historical = new Set(runs.filter((run) => !isVllm034(run)).map(scenarioKey));
       const vllm034 = new Set(runs.filter(isVllm034).map(scenarioKey));
       const scenarios = (data.scenarios || []).filter((scenario) => available.has(scenario.key));
-      const orderedScenarios = [...scenarios].sort((a, b) => available.get(a.key) - available.get(b.key));
-      scenarioSelect.innerHTML = ['<option value="all">All scenarios</option>', ...orderedScenarios.map((scenario) =>
-        `<option value="${escapeHtml(scenario.key)}">${escapeHtml(scenario.label)}</option>`
-      )].join("");
+      window.setDashboardScenarioOptions(scenarioSelect, scenarios, (scenario) => available.get(scenario.key));
       if (previousScenario === "all" || available.has(previousScenario)) {
         scenarioSelect.value = previousScenario;
         return;

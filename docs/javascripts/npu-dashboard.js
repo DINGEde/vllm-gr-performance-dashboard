@@ -322,7 +322,7 @@
       selectedKey = `${last.scenario_key}/${last.date}`;
     }
 
-    scenarioSelect.innerHTML = ['<option value="all">All scenarios</option>', ...(data.scenarios || []).map((scenario) => `<option value="${escapeHtml(scenario.key)}">${escapeHtml(scenario.label)}</option>`)].join("");
+    window.setDashboardScenarioOptions(scenarioSelect, data.scenarios || [], (scenario) => scenario.batch_size ?? 1);
     const scenariosWithRuns = [...new Set(runs.map((run) => run.scenario_key))];
     if (scenariosWithRuns.length) scenarioSelect.value = scenariosWithRuns[scenariosWithRuns.length - 1];
     statSelect.innerHTML = LATENCY_STATS.map((stat) => `<option value="${escapeHtml(stat)}">${escapeHtml(stat.toUpperCase())}</option>`).join("");

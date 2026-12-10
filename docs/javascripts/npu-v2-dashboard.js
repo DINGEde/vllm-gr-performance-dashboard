@@ -849,7 +849,7 @@
 
     let selectedId = runs.length ? runs[runs.length - 1].runId : null;
 
-    scenarioSelect.innerHTML = ['<option value="all">All scenarios</option>', ...(data.scenarios || []).map((scenario) => `<option value="${escapeHtml(scenario.key)}">${escapeHtml(scenario.label)}</option>`)].join("");
+    window.setDashboardScenarioOptions(scenarioSelect, data.scenarios || [], (scenario) => scenario.batch_size ?? 1);
     const scenariosWithRuns = [...new Set(runs.map((run) => run.scenario_key))];
     if (scenariosWithRuns.length) scenarioSelect.value = scenariosWithRuns[scenariosWithRuns.length - 1];
     percentileSelect.innerHTML = percentiles.map((item) => `<option value="${escapeHtml(item)}">${escapeHtml(item.toUpperCase())}</option>`).join("");
