@@ -1,75 +1,73 @@
-# vLLM-gr 每日性能看板工具包
+# vLLM-GR daily performance benchmark toolkit
 
-本目录包含从同步 `main`、运行 OneRec 离线性能矩阵、生成统一 JSON，到推送 Dashboard 的完整链路。配置与代码分离，同一份脚本可复制给不同服务器使用。
+This toolkit fetches `main`, runs the OneRec offline benchmark matrix, writes JSON summaries in a common format, and publishes the results to the dashboard. It keeps configuration separate from code so you can deploy the same scripts on several servers.
 
-看板本身（MkDocs 站点、图表的渲染脚本、GitHub Pages 发布流程）在仓库其余部分，部署方法见仓库根目录的 `README.md`。**本文件只讲数据是怎么产生出来的那一半。**
+This guide covers data collection. For the MkDocs site, chart builders, and GitHub Pages deployment, see the [repository README](../../README.md).
 
-> **这些脚本必须放在 `$PROJECT_DIR/tools/daily_benchmark/`。** `daily_runner.sh` 在容器内调用 Python 脚本时是按 `$container_project_dir/tools/daily_benchmark/<script>.py` 硬拼路径的（见 `daily_runner.sh` 里六处 `docker exec`），不做任何解析。所以这份目录是**部署目标**，不是源码：仓库里的这份是唯一权威副本，服务器上的那份由 `sync_scripts.sh` 从仓库单向同步下来。
+> **Deploy these scripts to `$PROJECT_DIR/tools/daily_benchmark/`.** The `docker exec` calls in `daily_runner.sh` invoke Python scripts at `$container_project_dir/tools/daily_benchmark/<script>.py` inside the container. The dashboard repository holds the canonical copies. `sync_scripts.sh` copies them one way to the deployment directory on the runner.
 
-## 默认测试矩阵
+## Default benchmark matrix
 
-9 个场景：
+The matrix has nine scenarios.
 
-- Input 1024：Beam 64、128、256
-- Beam 128：Input 512、2048、4096
-- Beam 128 / Input 1024 / batch 2 与 batch 4：多 batch 行，见下
-- Beam 1024 / Input 4096 / batch 4 / `customer`：客户典型场景，见下
+- Input length 1024 with beam widths 64, 128, and 256.
+- Beam width 128 with input lengths 512, 2048, and 4096.
+- Beam width 128 and input length 1024 with batch sizes 2 and 4. See [Multi-request batches](#multi-request-batches).
+- Beam width 1024, input length 4096, batch size 4, and the `customer` profile. See [Customer workload](#customer-workload).
 
-数组定义在 `daily_runner.sh` 的 `SCENARIO_SPECS` 默认分支；`SCENARIO_SPECS` 可以整体覆盖，每个场景写成 `beam:input`、`beam:input:batch` 或 `beam:input:batch:customer`（Beam 只允许 64、128、256；1024 只能配 `customer`；batch 只允许 1、2 和 4）。
+The default matrix is defined in `daily_runner.sh`. Set `SCENARIO_SPECS` to replace the entire matrix. Specify each scenario as `beam:input`, `beam:input:batch`, or `beam:input:batch:customer`. Standard beam widths are 64, 128, and 256. Beam width 1024 requires the `customer` profile. Supported batch sizes are 1, 2, and 4.
 
-- 每个样本按 `reset → 计时 miss → 相同输入计时 hit` 的顺序测量。
+- Each sample resets the cache, measures a miss, then measures a hit with identical input.
 - `MAX_CONCURRENCY=1`
-- 正式 E2E 先运行。整批调用 `GRLLM.beam_search(..., output_mode="compact")`，在 CUDA 同步后停止计时。固定 SHA 早于接口改名时优先使用 `GRLLM.beam_search_v1()`。
-- 正式样本结束后再运行少量 diagnostic 样本，用于解释各阶段的每日变化
+- The runner collects formal E2E samples first. It calls `GRLLM.beam_search(..., output_mode="compact")` for the entire batch and stops the clock after CUDA synchronization. For a pinned SHA that predates the API rename, it prefers `GRLLM.beam_search_v1()`.
+- After formal sampling, the runner collects a smaller set of diagnostic samples to help explain day-to-day changes in individual stages.
 
-### 多 batch 行（batch > 1）
+### Multi-request batches
 
-- **只允许 batch 1 / 2 / 4。** V2 记录实际 Prefill graph 捕获形状和 dispatch 计数，便于核查不同场景的执行路径。
-- **batch 1 的一切保持原样**：scenario id、key、sweep 轴、样本数组长度都与历史逐字节一致，只是多跑一行。batch > 1 才加 `-b{N}` 后缀，`scenario.key` 变成 `bw{W}-in{L}-b{B}`，`sweep.axis` 变成 `batch_size`。
-- **`--num-prompts` 始终计请求数**，不是调用次数。batch 4 / 100 请求 = 25 次逻辑 batch 调用。吞吐分母（`duration_seconds`）是这些调用的总墙钟。
-- **诊断路径与 batch 1 完全相同**：多 batch 行照样走 `_measure_request_diagnostic_v1`，一次逻辑 batch 采一个样本。该分解的每个锚点都挂在「某次 phase dispatch」或「某个 stage 完成」上，而一个 batch 仍然只有一次 Prefill dispatch 和一次 Decode dispatch、覆盖整批请求，所以采样到的量与单请求样本是同一个量。`latency_ms` 因此和 batch 1 一样带 GPU-compute / device-idle / dispatch / CPU-lead / host-overhead 细分，看板的 8 张 compute and diagnostic trends 图对多 batch 行也有数字。
-- **Worker CPU 计时**：V2 使用相同 batch 和 beam 配置单独采集。手动运行 V1 时，多 batch 行仍跳过 Worker 探针。
-- 多 batch 的 `results.samples`（`e2el_ms` / `output_tokens`）按请求展开：一个逻辑 batch 内的请求同时完成、共享同一个墙钟，所以把每次调用的样本重复 `batch_size` 次就是逐请求的分布，任何分位数都不变。
+- **Supported batch sizes are 1, 2, and 4.** Model Runner V2 records the actual Prefill graph capture shapes and dispatch counts so you can check which execution path each scenario used.
+- Batch size 1 retains the historical scenario ID, key, sweep axis, and sample array length. Larger batches append `-b{N}` to the scenario ID, use `bw{W}-in{L}-b{B}` as `scenario.key`, and set `sweep.axis` to `batch_size`.
+- **`--num-prompts` counts requests.** With batch size 4, 100 requests make 25 logical batch calls. `duration_seconds`, the denominator for throughput, is the total wall-clock duration of those calls.
+- Larger batches use the same `_measure_request_diagnostic_v1` path as batch size 1. Each logical batch produces one diagnostic sample. The timing boundaries are phase dispatch or stage completion. A batch still has one Prefill dispatch and one Decode dispatch that each cover all its requests, so the timing scope is the same as for one request. `latency_ms` includes GPU compute, device idle, dispatch, CPU lead, and host overhead for larger batches as well. The eight compute and diagnostic trend charts can display those values.
+- Model Runner V2 collects Worker CPU timings in a separate pass with the same batch and beam settings. When running Model Runner V1 manually, the Worker probe still skips larger batches.
+- `results.samples` expands `e2el_ms` and `output_tokens` to one entry per request. Requests in the same logical batch complete together and share the batch wall-clock time. Repeating each batch sample `batch_size` times produces the per-request distribution without changing its percentiles.
 
-GPU runner 默认直接从 [vllm-project/vllm-gr](https://github.com/vllm-project/vllm-gr) 获取 `main`，然后归档并测量获取到的提交。拉取失败会中止任务。runner 不切换工作树分支，约束表仍从工作树读取（见下）。
+By default, the GPU runner fetches `main` directly from [vllm-project/vllm-gr](https://github.com/vllm-project/vllm-gr), archives the fetched commit, and measures that snapshot. A failed fetch aborts the run. The runner leaves the checked-out branch in place and reads the constraint table from the working tree as described below.
 
-### 客户典型场景行（`1024:4096:4:customer`）
+### Customer workload
 
-新客户线上典型形态，作为独立一行加入默认矩阵，参数与客户的调用配置一一对应：
+The `1024:4096:4:customer` scenario is a separate row in the default matrix. It mirrors a typical production workload for a customer.
 
-| 客户配置 | 本工具中的含义 |
+| Customer setting | Toolkit setting |
 |---|---|
-| `batch_size=4` | `--batch-size 4`，一次调用 4 个请求 |
-| `prefill_tokens=4096` | `--input-length 4096`。数据集给出 4095 token，引擎再补 `<|sid_begin|>`，实际 Prefill 正好 4096 |
-| `beam_width=1024` | `--beam-width 1024`，即请求的存储容量 |
-| `dynamic_beam_widths=[256,512,1024]` | `--dynamic-beam-widths 256,512,1024`，每个生成 token 保留的宽度 |
-| `per_parent_beam_widths=[256,128,64]` | `--per-parent-beam-widths 256,128,64`，每个父 beam 展开的候选数 |
-| `result_width=1000` | `--result-width 1000`，每个请求返回的结果条数 |
-| `max_tokens=3` | `--max-tokens 3`，表示 3 个生成 token；起止边界 token 由工具补上，公开的 `max_tokens` 因此是 5 |
+| `batch_size=4` | `--batch-size 4`, or four requests per call |
+| `prefill_tokens=4096` | `--input-length 4096`. The dataset provides 4095 tokens and the engine adds `<\|sid_begin\|>` to reach exactly 4096 Prefill tokens. |
+| `beam_width=1024` | `--beam-width 1024`, the beam storage capacity per request |
+| `dynamic_beam_widths=[256,512,1024]` | `--dynamic-beam-widths 256,512,1024`, the beam width retained at each generation step |
+| `per_parent_beam_widths=[256,128,64]` | `--per-parent-beam-widths 256,128,64`, the number of candidates expanded per parent beam |
+| `result_width=1000` | `--result-width 1000`, the number of sequences returned per request |
+| `max_tokens=3` | `--max-tokens 3` generates three tokens. The toolkit adds start and end boundary tokens, so the reported `max_tokens` is 5. |
 
-几个关键点：
+- **Candidate width is independent of beam width.** The kernel caps the candidate count `K` per row at 256. Beam width `W=1024` requires an explicit `constraint_table.candidate_width`. The toolkit uses `max(per_parent_beam_widths)=256` for `candidate_width`, `max_top_k`, and `max_logprobs`. This configuration therefore differs from a wider version of the neighboring 128 or 256 beam rows.
+- **The runner expands the Prefill CUDA graph grid for this scenario.** The default grid captures up to 8192 tokens, while 4 × 4096 = 16384 exceeds that limit. When `batch_size * input_length` exceeds the grid, the runner sets `VLLM_GR_PREFILL_GRAPH_MAX_BUCKET` to the required size rounded up to a multiple of `VLLM_GR_PREFILL_GRAPH_BUCKET_STEP`. This avoids an unexpected fallback to eager Prefill.
+- The single-request Worker CPU timing probe skips its second pass for batch size 4.
+- The scenario key is `bw1024-in4096-b4`, and `sweep.axis` is `batch_size`. The summary's `benchmark_args` also records `dynamic_beam_widths`, `per_parent_beam_widths`, `result_width`, `generated_steps`, and `candidate_width`. The dashboard displays these in **Current configuration**.
+- The dashboard's **Customer scenario · Typical customer workload** section lists these settings before the first result for the scenario is available.
 
-- **候选宽度与 beam 宽度解耦**。算子把每行候选数 `K` 限制在 256，而 `W=1024` 需要显式 `constraint_table.candidate_width`。工具取 `max(per_parent_beam_widths)=256` 作为 `candidate_width` / `max_top_k` / `max_logprobs`，因此这一行不是把相邻的 128/256 行简单放大。
-- **Prefill CUDA graph 网格按场景加宽**。默认捕获网格到 8192 token，而 4 × 4096 = 16384 超出该范围。runner 只在 `batch_size * input_length` 超限时传 `VLLM_GR_PREFILL_GRAPH_MAX_BUCKET`（向上取整到 `VLLM_GR_PREFILL_GRAPH_BUCKET_STEP` 的整数倍），避免这一行悄悄退回 eager Prefill。
-- **batch 4 同样跳过 Worker CPU 计时第二遍**（该探针每次只发一个请求）。
-- **scenario key 仍是 `bw1024-in4096-b4`**，`sweep.axis` 为 `batch_size`；summary 的 `benchmark_args` 额外记录 `dynamic_beam_widths` / `per_parent_beam_widths` / `result_width` / `generated_steps` / `candidate_width`，看板的 “Current configuration” 面板会显示这些值。
-- 看板页面上有一节静态的 “Customer scenario · Typical customer workload” 说明，列出同一组参数，即使这一行还没有数据也能看到。
-
-单跑这一行：
+To run only the customer scenario, use the following command.
 
 ```bash
 SCENARIO_SPECS=1024:4096:4:customer RUN_TAG=customer-check PUSH_DASHBOARD=0 ./daily_runner.sh
 ```
 
-`beam:input:batch:customer` 之外，普通行仍然是 `beam:input` / `beam:input:batch`；`1024` 只在 `customer` 后缀下被接受，因为只有这条路径会显式给出候选宽度。
+Use `beam:input` or `beam:input:batch` for standard scenarios. Beam width `1024` requires the `:customer` suffix because that profile sets the candidate width explicitly.
 
-### 没有 gated 数据集时：synthetic 冒烟跑
+### Synthetic smoke test without dataset access
 
-`OpenOneRec-RecIF` 需要 HF 授权。机器上没有 token 时，可以用合成 prompt 跑**同一条引擎链路**，产物会被明确标成非基线：
+The `OpenOneRec-RecIF` dataset requires Hugging Face access. If the runner has no token, use synthetic prompts to exercise the same engine path. The summary marks the results as ineligible for a baseline.
 
 ```bash
-# 两个容易踩的点：PYTHONPATH 指向被测的 vllm-gr 树；venv 的 bin 要在 PATH 里
-# （torch.compile / inductor 需要 venv 内的 ninja，直接调 venv 解释器不会带上它）。
+# Point PYTHONPATH at the vLLM-GR source tree under test and add the virtual
+# environment to PATH so torch.compile / Inductor can find its ninja binary.
 env PATH=<venv>/bin:$PATH PYTHONPATH=/path/to/vllm-gr CUDA_VISIBLE_DEVICES=0 \
   python tools/daily_benchmark/run_offline_benchmark.py \
     --output /tmp/smoke/raw-result.json \
@@ -83,58 +81,57 @@ env PATH=<venv>/bin:$PATH PYTHONPATH=/path/to/vllm-gr CUDA_VISIBLE_DEVICES=0 \
 python tools/daily_benchmark/generate_summary.py ... --dataset-kind synthetic-smoke
 ```
 
-- `--synthetic-prompts` 从 `--synthetic-prompt-file` 的文本 token 循环铺到 `input_length - 1`（每个请求错开起点）；没有 prompt 文件时退回确定性随机 id。
-- 摘要里是 `dataset.kind=synthetic-smoke`、`representative=false`，并且 `baseline_eligible` / `trend_eligible` 都为 false —— 看板不会把它算进基线或趋势。
-- 客户行同理：在冒烟命令上加 `--beam-width 1024 --input-length 4096 --max-tokens 3 --dynamic-beam-widths 256,512,1024 --per-parent-beam-widths 256,128,64 --result-width 1000`，并把 `VLLM_GR_PREFILL_GRAPH_MAX_BUCKET=16384`（4×4096 超出默认 8192 捕获网格）传进环境。
+- `--synthetic-prompts` repeats the tokenized text from `--synthetic-prompt-file` to fill `input_length - 1` tokens, using a different starting offset for each request. With no prompt file, it uses deterministic random token IDs.
+- The summary sets `dataset.kind=synthetic-smoke`, `representative=false`, `baseline_eligible=false`, and `trend_eligible=false`. The dashboard excludes these results from the baseline and production trends.
+- For a customer-scenario smoke test, use `--beam-width 1024 --input-length 4096 --max-tokens 3 --dynamic-beam-widths 256,512,1024 --per-parent-beam-widths 256,128,64 --result-width 1000`. Set `VLLM_GR_PREFILL_GRAPH_MAX_BUCKET=16384` in the environment, since 4 × 4096 exceeds the default capture grid of 8192.
 
+## Toolkit contents
 
-## 包含内容
+**Entry points**
 
-**入口**
+- `preflight.sh` checks the environment, configuration, dataset, and GPU without starting the model. Run it first.
+- `sync_scripts.sh` is the cron entry point. It runs `pull --ff-only` in the dashboard checkout, copies the toolkit to the runner with `rsync`, and executes `daily_runner.sh`.
+- `daily_runner.sh` runs the formal matrix, summarizes results, and publishes them when configured.
+- `install_cron.sh` installs or removes the scheduled job. Repeated installation leaves one job.
 
-- `preflight.sh`：不启动模型的环境、配置、数据集和 GPU 预检。**先跑这个。**
-- `sync_scripts.sh`：cron 的入口。先从看板仓库 `pull --ff-only`，再 rsync 覆盖本目录，最后 `exec` `daily_runner.sh`。
-- `daily_runner.sh`：正式矩阵、汇总及 Dashboard 发布入口。
-- `install_cron.sh`：幂等安装或移除定时任务。
+**Measurement and summaries**
 
-**测量与汇总**
+- `run_offline_benchmark.py` measures offline Beam Search and records the entry point and output mode used.
+- `run_benchmark.sh` and `start_service.sh` are older scripts for online serving. The daily job runs the offline path.
+- `generate_summary.py` writes `vllm-gr.daily.v1` results.
+- `attach_worker_diagnostic.py` adds Worker CPU diagnostic timings to the summary.
+- `instrumentation/` contains optional lightweight CPU function timing that avoids I/O on the hot path. `sitecustomize.py` loads the instrumentation.
+- `validate_lightweight_timing.py` and `print_matrix_summary.py` help inspect results.
 
-- `run_offline_benchmark.py`：测量离线 Beam Search，记录实际调用入口和输出模式。
-- `run_benchmark.sh`、`start_service.sh`：更早的在线服务路径脚本，不在每日链路里。
-- `generate_summary.py`：生成 `vllm-gr.daily.v1` 结果。
-- `attach_worker_diagnostic.py`：把 worker 侧诊断的 CPU 计时挂进 summary。
-- `instrumentation/`：可选的无热路径 I/O 轻量 CPU 函数计时（`sitecustomize.py` 负责注入）。
-- `validate_lightweight_timing.py`、`print_matrix_summary.py`：诊断辅助。
+**Data and provenance**
 
-**取数与溯源**
+- `download_onerec_dataset.py` fetches and verifies the OneRec dataset.
+- `collect_daily_changes.py` records commits and merged PRs since the previous daily snapshot.
+- `collect_service_metrics.py` collects service metrics for the online path.
+- `prepare_native_source.py` creates a source snapshot for each matrix run.
+- `backfill_engine_fields.py` is a one-off tool for historical results and has no caller in the daily workflow.
 
-- `download_onerec_dataset.py`：拉取并校验 OneRec 数据集。
-- `collect_daily_changes.py`：记录相对上一个自然日新增的 commits 和合入 PR。
-- `collect_service_metrics.py`：在线路径的服务指标采集，不在每日链路里。
-- `prepare_native_source.py`：为每个 matrix 打一份源码快照。
-- `backfill_engine_fields.py`：一次性历史回填工具，不被任何脚本调用。
+**Independent A/B tools**
 
-**A/B 对照（独立入口，不参与每日链路）**
+- `ab_runner.sh`, `abs_runner.sh`, `abs_matrix.py`, and `compare_ab.py` run outside the daily workflow.
 
-- `ab_runner.sh`、`abs_runner.sh`、`abs_matrix.py`、`compare_ab.py`。
+**Other files**
 
-**其它**
+- `build_package.sh` creates a distributable tar archive under `/tmp` by default.
+- `tests/` checks the measurement contract. On Linux, run `python -m pytest tools/daily_benchmark/tests/`.
+- `benchmark.env.example` is the runner configuration template.
 
-- `build_package.sh`：打成可分发的 tar 包（默认输出到 `/tmp`，不落在仓库里）。
-- `tests/`：测量契约的自动化检查。在 Linux 上跑：`python -m pytest tools/daily_benchmark/tests/`
-- `benchmark.env.example`：可复制的服务器配置模板。
+## Prerequisites
 
-## 前置条件
+### Host
 
-### 宿主机
+Install `bash`, `git`, `docker`, `nvidia-smi`, `flock`, `timeout`, and `rsync`.
 
-需要 `bash`、`git`、`docker`、`nvidia-smi`、`flock`、`timeout`、`rsync`。
+The host uses Python 3 to run two standard-library-only scripts, `collect_daily_changes.py` and `prepare_native_source.py`. Keep pandas, Torch, and vLLM in the container so their versions come from the benchmark environment.
 
-宿主机只需要 Python 3 跑两个 stdlib-only 的脚本（`collect_daily_changes.py`、`prepare_native_source.py`）。**不要在宿主机上装 pandas / torch / vllm**——它们只在容器里用，装了反而会和容器的版本混淆。
+### Container image
 
-### 容器镜像
-
-镜像**不在任何 registry 上**，是本地构建的，标签 `vllm-gr:dev`。下面这份 Dockerfile 是线上那台机器构建它用的内容，放在任意路径 `docker build -t vllm-gr:dev .` 即可：
+Build the image locally as `vllm-gr:dev`. This image is unavailable from a registry. The following Dockerfile is the example used on the benchmark host. Build it with `docker build -t vllm-gr:dev .` from a build context containing the vLLM-GR checkout.
 
 ```dockerfile
 FROM vllm/vllm-openai:v0.30.0
@@ -146,15 +143,15 @@ ENV HF_ENDPOINT=https://hf-mirror.com
 ENV HF_HOME=/root/.cache/huggingface
 ```
 
-关键点：`pip install -e .` 把 vllm-gr 装成指向 `/opt/vllm-gr` 的开发模式安装，**所以 bind mount 必须落在正好这个路径上**，否则容器里 import 到的是构建时 `COPY` 进去的那份旧代码，而不是被测量的源码。
+`pip install -e .` registers `/opt/vllm-gr` as the editable source directory. **Bind-mount the checkout at that exact path.** Otherwise, the container imports the copy baked into the image during `COPY`.
 
-基座镜像必须匹配被测 vllm-gr 版本。当前 `main` 要求 vLLM 0.30.0，启动时由 `vllm_gr/_env_check.py` 校验。日跑根据 `MODEL_RUNNERS` 设置 `VLLM_USE_V2_MODEL_RUNNER`。直接运行 `run_offline_benchmark.py` 时，未设置该环境变量则默认使用 Model Runner V1。
+Match the base image to the vLLM-GR revision being measured. The `main` setup documented here uses vLLM 0.30.0 and checks compatibility at startup in `vllm_gr/_env_check.py`. The daily runner uses `MODEL_RUNNERS` to set `VLLM_USE_V2_MODEL_RUNNER`. Running `run_offline_benchmark.py` directly without that environment variable defaults to Model Runner V1.
 
-镜像名只在一处默认值里出现：`generate_summary.py:290` 的 `--container-image` 默认 `vllm-gr:dev`，`daily_runner.sh` 不传这个参数。用别的名字就要改那里。
+The image label is set by the `--container-image` default of `vllm-gr:dev` in `generate_summary.py:290`. `daily_runner.sh` leaves that default in place. Update the default if you use a different image name.
 
-### 容器实例
+### Container instance
 
-10018 上跑着的那个等价于：
+The benchmark container on host 10018 was started with settings equivalent to the following.
 
 ```bash
 docker run -d --name vllm-gr-benchmark-gpu1 \
@@ -168,18 +165,16 @@ docker run -d --name vllm-gr-benchmark-gpu1 \
   vllm-gr:dev sleep infinity
 ```
 
-几条容易踩的：
+- Match `--gpus device=N` to `GPU_INDEX` in `benchmark.env`. `daily_runner.sh:94-98` checks the requested index in `DeviceRequests` and aborts on a mismatch.
+- NCCL requires `--ipc=host` or a large enough `--shm-size`, along with `--ulimit memlock=-1`.
+- The default `RestartPolicy=no` leaves the container stopped after the host reboots. Subsequent cron runs fail with a line in `cron.log` and no email because `MAILTO=""`. Use `--restart unless-stopped` or run `docker start` after a reboot.
+- Run Git commands on the host against the bind-mounted checkout. The container image has no Git installation.
 
-- `--gpus device=N` 必须和 `benchmark.env` 里的 `GPU_INDEX` 一致。`daily_runner.sh:94-98` 会检查 `DeviceRequests` 里有没有这个索引，对不上直接失败。
-- `--ipc=host`（或足够大的 `--shm-size`）和 `--ulimit memlock=-1` 是 NCCL 需要的。
-- 容器默认 `RestartPolicy=no`：**宿主机重启后容器不会自己起来，之后每一晚 cron 都会静默失败**（`MAILTO=""`，只在 cron.log 里留一行）。要么给它 `--restart unless-stopped`，要么重启宿主机后记得 `docker start`。
-- 容器**没有装 git**，所有 git 操作都在宿主机的 bind mount 上做。
+### Data and credentials
 
-### 数据与凭据
-
-1. **模型**：`OpenOneRec/OneRec-1.7B`（默认值在 `benchmark.env.example`）。
-2. **数据集**：`OpenOneRec/OpenOneRec-RecIF`，revision 钉在 `download_onerec_dataset.py` 的 `DEFAULT_REVISION`，文件 `benchmark_data/video/video_test.parquet`。两个仓库都需要 HF 授权。
-3. **约束表**：`run_offline_benchmark.py:610-613` 把 `--catalog` 默认成 `/opt/vllm-gr/test_profilling/video_constraint_triples.json`（宿主即 `$PROJECT_DIR/test_profilling/video_constraint_triples.json`），而且 runner **从不显式传 `--catalog`**。这个文件约 40 MB，且 `test_profilling/` 在 vllm-gr 仓库里是未跟踪的。缺了它每个场景都会在引擎初始化时挂掉。它和仓库里那份是逐字节相同的，直接复制即可：
+1. **Model.** Use `OpenOneRec/OneRec-1.7B`, the default in `benchmark.env.example`.
+2. **Dataset.** Use `benchmark_data/video/video_test.parquet` from `OpenOneRec/OpenOneRec-RecIF` at `DEFAULT_REVISION` in `download_onerec_dataset.py`. Both the model and dataset repositories require Hugging Face access.
+3. **Constraint table.** `run_offline_benchmark.py:610-613` defaults `--catalog` to `/opt/vllm-gr/test_profilling/video_constraint_triples.json`, which maps to `$PROJECT_DIR/test_profilling/video_constraint_triples.json` on the host. The runner relies on that default. The file is about 40 MB, and `test_profilling/` is untracked in vLLM-GR. Engine initialization fails for every scenario if it is missing. The checked-in copy is byte-for-byte identical.
 
    ```bash
    sha256sum tools/AB_Tests/constraints/video_constraint_triples.json   # d3fb0051...
@@ -187,17 +182,17 @@ docker run -d --name vllm-gr-benchmark-gpu1 \
    cp tools/AB_Tests/constraints/video_constraint_triples.json test_profilling/video_constraint_triples.json
    ```
 
-4. **HF 凭据**：cache 目录由容器内的 root 创建，在宿主机上是 `drwx------ root root`——**宿主机用户读不了也写不了**。所以登录要在容器里做：
+4. **Hugging Face credentials.** Root inside the container creates the cache directory. Its host permissions are `drwx------ root root`, so the host user cannot read or write it. Log in from inside the container.
 
    ```bash
    docker exec -it vllm-gr-benchmark-gpu1 hf auth login
    ```
 
-   注意这个 cache 里存着 token 本身，属于凭据，不要打包、不要复制。
+   This cache contains the actual token. Keep it out of copies and archives.
 
-凭据不属于共享包。不要复制 SSH 私钥、Hugging Face token、`~/.cache` 或已经填好的 `benchmark.env`。
+Keep SSH private keys, Hugging Face tokens, `~/.cache`, and populated `benchmark.env` files on the runner and out of shared packages.
 
-## 配置
+## Configuration
 
 ```bash
 cd $PROJECT_DIR/tools/daily_benchmark
@@ -206,159 +201,157 @@ chmod 600 benchmark.env
 vi benchmark.env
 ```
 
-`benchmark.env` 已被 `.gitignore` 排除，且被同步流程排除——它是本机专有状态，仓库永远不该有它。
+`benchmark.env` is ignored by Git and excluded from script synchronization. Keep it local to its runner.
 
-逐项说明：
-
-| 变量 | 默认 | 说明 |
+| Variable | Default | Description |
 |---|---|---|
-| `PROJECT_DIR` | 无 | **必填**。vllm-gr 检出目录的绝对路径。见下面的警告。 |
-| `CONTAINER_NAME` | `vllm-gr-benchmark` | 容器名，要和实际起的一致。 |
-| `HOST_NAME` | `$(hostname -s)` | 只作为元数据写进结果。 |
-| `GPU_INDEX` | `0` | 必须与容器的 `--gpus device=N` 一致。 |
-| `CONTAINER_PROJECT_DIR` | `/opt/vllm-gr` | 宿主 `PROJECT_DIR` 在容器内的挂载点。 |
-| `CONTAINER_DATA_DIR` | `$CONTAINER_PROJECT_DIR/data` | 数据集在容器内的位置。 |
+| `PROJECT_DIR` | Unset | Required. Absolute path to the vLLM-GR checkout. See the note below. |
+| `CONTAINER_NAME` | `vllm-gr-benchmark` | Name of the running benchmark container. |
+| `HOST_NAME` | `$(hostname -s)` | Host label stored in result metadata. |
+| `GPU_INDEX` | `0` | Must match `--gpus device=N` for the container. |
+| `CONTAINER_PROJECT_DIR` | `/opt/vllm-gr` | Mount point for the host's `PROJECT_DIR` in the container. |
+| `CONTAINER_DATA_DIR` | `$CONTAINER_PROJECT_DIR/data` | Dataset path inside the container. |
 | `MODEL_ID` | `OpenOneRec/OneRec-1.7B` | |
-| `HF_ENDPOINT` | `https://hf-mirror.com` | 境外网络要换成 `https://huggingface.co`。 |
-| `DASHBOARD_DIR` | 无 | 看板仓库的 clone 路径，只在 `PUSH_DASHBOARD=1` 时读。 |
-| `PUSH_DASHBOARD` | `0` | 见下面的「发布」一节。 |
-| `NUM_PROMPTS` | `100` | 每场景正式样本数。 |
+| `HF_ENDPOINT` | `https://hf-mirror.com` | Use `https://huggingface.co` if the host connects directly to Hugging Face. |
+| `DASHBOARD_DIR` | Unset | Dashboard checkout used for publishing when `PUSH_DASHBOARD=1`. |
+| `PUSH_DASHBOARD` | `0` | See [Publish to the dashboard](#publish-to-the-dashboard). |
+| `NUM_PROMPTS` | `100` | Number of formal request samples per scenario. |
 | `WARMUP_REQUESTS` | `4` | |
-| `MAX_CONCURRENCY` | `1` | 必须为 1，否则 runner 直接拒绝。 |
-| `GPU_IDLE_LIMIT_MIB` | `1024` | 显存占用超过它就认为卡被占用，让出本次运行。 |
-| `LIGHTWEIGHT_TIMING` | `0` | 正式趋势必须保持 0。 |
+| `MAX_CONCURRENCY` | `1` | The runner requires `1`. |
+| `GPU_IDLE_LIMIT_MIB` | `1024` | Skip the run when GPU memory usage exceeds this threshold. |
+| `LIGHTWEIGHT_TIMING` | `0` | Keep this at `0` for production trends. |
 | `DIAGNOSTIC_PROMPTS` | `20` | |
-| `WORKER_DIAGNOSTIC_PROMPTS` | `20` | 每场景 worker 诊断的样本数；实际取 `max(本值, DIAGNOSTIC_PROMPTS)`。必须是正整数。 |
-| `VLLM_GR_PREFILL_GRAPH_KV_BOUND` | `4096` | 引擎侧 prefill graph 的 bound。 |
-| `SOURCE_REPOSITORY` | `https://github.com/vllm-project/vllm-gr` | 被测 vllm-gr 仓库的 URL。测试 fork 时在这里指定该 fork。 |
-| `SOURCE_BRANCH` | `main` | 从 `SOURCE_REPOSITORY` 获取的分支。 |
-| `VLLM_GR_PREFILL_GRAPH_MAX_BUCKET` | `8192` | 引擎默认的 Prefill 捕获网格上限；`batch_size × input_length` 超出时 runner 按场景自动加宽（客户行是 16384）。 |
-| `VLLM_GR_PREFILL_GRAPH_BUCKET_STEP` | `128` | 上述网格的步长，场景需求按它向上取整。 |
-| `AUTO_RESTART_CONTAINER` | `1` | 见「GPU 自动恢复」。 |
+| `WORKER_DIAGNOSTIC_PROMPTS` | `20` | Worker diagnostic sample count per scenario. Must be a positive integer. The effective count is the greater of this value and `DIAGNOSTIC_PROMPTS`. |
+| `VLLM_GR_PREFILL_GRAPH_KV_BOUND` | `4096` | Engine-side Prefill graph KV bound. |
+| `SOURCE_REPOSITORY` | `https://github.com/vllm-project/vllm-gr` | URL of the vLLM-GR repository being measured. Set this to the fork URL when measuring a fork. |
+| `SOURCE_BRANCH` | `main` | Branch to fetch from `SOURCE_REPOSITORY`. |
+| `VLLM_GR_PREFILL_GRAPH_MAX_BUCKET` | `8192` | Default upper limit for the engine's Prefill capture grid. The runner increases it per scenario if `batch_size × input_length` exceeds the limit. The customer scenario uses 16384. |
+| `VLLM_GR_PREFILL_GRAPH_BUCKET_STEP` | `128` | Grid step. The runner rounds each scenario's required size up to a multiple of this value. |
+| `AUTO_RESTART_CONTAINER` | `1` | See [Automatic GPU recovery](#automatic-gpu-recovery). |
 | `CRON_SCHEDULE` | `30 2 * * *` | |
-| `CRON_LOG` | 无 | cron 输出重定向到这个文件。 |
+| `CRON_LOG` | Unset | File that receives cron output. |
 
-在 `benchmark.env` 中设置 `PROJECT_DIR`，指向 benchmark 容器挂载的 vllm-gr 检出目录。直接运行已部署到 vllm-gr 检出的脚本时，runner 可以从脚本位置推断此目录。
+Set `PROJECT_DIR` in `benchmark.env` to the vLLM-GR checkout mounted into the benchmark container. When you invoke the scripts directly from a vLLM-GR checkout where the toolkit is deployed, the runner can infer this directory from the script location.
 
-### 换机器时必须改的地方
+### Settings to review on a different host
 
-可用 `benchmark.env` 覆盖的项见上表（`SOURCE_BRANCH` 默认 `main`）。下面这些仍然写死在代码里，没有 env 开关：
+Use `benchmark.env` for the settings above. `SOURCE_BRANCH` defaults to `main`. The following values are set in code.
 
-| 位置 | 值 | 说明 |
+| Location | Value | When to change it |
 |---|---|---|
-| `daily_runner.sh` 五处 `LD_LIBRARY_PATH` | `/usr/local/cuda-13.0/compat:/usr/local/nvidia/lib64:/usr/local/cuda/lib64` | CUDA 版本不同要改。 |
-| `generate_summary.py:482` | `"hardware": "L20"` | 写进 payload，非 L20 机器会一直标成 L20。 |
-| `generate_summary.py:290` | `--container-image` 默认 `vllm-gr:dev` | 镜像换名要改。 |
-| `generate_summary.py:275` | `--repo-dir` 默认 `/opt/vllm-gr` | | |
-| `run_offline_benchmark.py` | `--catalog` 默认 `/opt/vllm-gr/test_profilling/...` | | |
+| Five `LD_LIBRARY_PATH` settings in `daily_runner.sh` | `/usr/local/cuda-13.0/compat:/usr/local/nvidia/lib64:/usr/local/cuda/lib64` | Update for a different CUDA version. |
+| `generate_summary.py:482` | `"hardware": "L20"` | Set the actual device label for hardware other than L20. |
+| `generate_summary.py:290` | `--container-image` defaults to `vllm-gr:dev` | Update if the image has a different name. |
+| `generate_summary.py:275` | `--repo-dir` defaults to `/opt/vllm-gr` | |
+| `run_offline_benchmark.py` | `--catalog` defaults to `/opt/vllm-gr/test_profilling/...` | |
 
-### 定时任务的时区
+### Schedule time zone
 
-`run_date` 用显式 `TZ=Asia/Shanghai` 计算（`daily_runner.sh:63`），summary 里的日界也是上海时区，所以**分桶与宿主机时区无关**。但 `CRON_SCHEDULE` 用的是宿主机本地时区。时区不是 CST 的机器要挑一个落在 ~03:30 北京时间的时间点，否则这一列的采样时刻会和历史序列错开。
+The runner computes `run_date` using `TZ=Asia/Shanghai` (`daily_runner.sh:63`), and summaries use the same day boundary. Date buckets therefore stay consistent across hosts. `CRON_SCHEDULE` uses the host's local time zone. If the host uses a different zone, choose a time near 03:30 Beijing time to keep sampling times aligned with the historical series.
 
-## 从零到出数据
+## Collect your first results
 
 ```bash
-# 1. 准备检出与容器
+# 1. Prepare the checkout and container.
 git clone <vllm-gr> "$PROJECT_DIR" && cd "$PROJECT_DIR"
-docker run -d ... # 见上面「容器实例」
+docker run -d ... # See Container instance above.
 
-# 2. 约束表
+# 2. Prepare the constraint table.
 mkdir -p test_profilling
 cp tools/AB_Tests/constraints/video_constraint_triples.json test_profilling/video_constraint_triples.json
 
-# 3. 配置
+# 3. Configure the runner.
 cd tools/daily_benchmark
 cp benchmark.env.example benchmark.env && chmod 600 benchmark.env && vi benchmark.env
 
-# 4. 预检：只验环境、分支、数据集、GPU，不跑模型
+# 4. Check the environment, branch, dataset, and GPU without starting the model.
 ./preflight.sh
-#   成功输出应包含： preflight OK: ... branch=main sha=... scenarios=9
+# A successful run should include: preflight OK: ... branch=main sha=... scenarios=9
 
-# 5. 手动跑一轮，只落盘不发布
+# 5. Run once manually and keep the results local.
 BENCHMARK_CONFIG=$PWD/benchmark.env PUSH_DASHBOARD=0 ./daily_runner.sh
 
-# 6. 装定时任务
+# 6. Install the scheduled job.
 ./install_cron.sh install && crontab -l
 ```
 
-单场景快速试跑：
+To smoke-test one scenario, use the following command.
 
 ```bash
 SCENARIO_SPECS=128:1024 RUN_TAG=manual-test PUSH_DASHBOARD=0 ./daily_runner.sh
 ```
 
-只跑多 batch 的那几行：
+To run just the multi-request batch rows, use the following commands.
 
 ```bash
 SCENARIO_SPECS=128:1024:2 RUN_TAG=batch2-check PUSH_DASHBOARD=0 ./daily_runner.sh
 SCENARIO_SPECS=128:1024:4 RUN_TAG=batch4-check PUSH_DASHBOARD=0 ./daily_runner.sh
 ```
 
-多 batch 只支持 1 / 2 / 4 三种宽度：引擎的 prefill CUDA graph 网格按 `PREFILL_GRAPH_CAPTURE_NUM_REQS = (1, 2, 4)` 精确捕获（vllm-gr `955b712` 起含 2），其他宽度会静默回落 eager prefill，与相邻行不是同一个引擎配置。
+Use batch sizes 1, 2, or 4. The engine captures the Prefill CUDA graph for the exact sizes in `PREFILL_GRAPH_CAPTURE_NUM_REQS = (1, 2, 4)`. vLLM-GR added batch size 2 in `955b712`. Other sizes silently fall back to eager Prefill and use a different execution configuration from neighboring rows.
 
-正式默认值为 `LIGHTWEIGHT_TIMING=0`、`DIAGNOSTIC_PROMPTS=20`。不要在正式趋势任务中打开 Worker lightweight timing；若手动打开，该次结果会被标记为不具备趋势资格。Diagnostic 阶段始终在所有正式 E2E 样本之后运行，因此它自身的计时开销不会污染正式趋势。
+The formal defaults are `LIGHTWEIGHT_TIMING=0` and `DIAGNOSTIC_PROMPTS=20`. Keep lightweight Worker timing disabled for production trends. Turning it on manually marks the run as ineligible for trends. The diagnostic pass always starts after all formal E2E samples, keeping instrumentation overhead out of the formal measurements.
 
-## 脚本同步与定时任务
+## Script synchronization and scheduling
 
-cron 跑的是 `sync_scripts.sh`，不是 `daily_runner.sh` 本身。它先 `git -C "$DASHBOARD_DIR" pull --ff-only`，再把仓库里的 `tools/daily_benchmark/` rsync 覆盖到 `$PROJECT_DIR/tools/daily_benchmark/`，最后 `exec` runner。所以**仓库是唯一权威副本，服务器上的改动下次运行会被冲掉**。
+The cron entry point is `sync_scripts.sh`. It first runs `git -C "$DASHBOARD_DIR" pull --ff-only`, copies `tools/daily_benchmark/` to `$PROJECT_DIR/tools/daily_benchmark/` with `rsync`, and then executes the runner. Treat the repository as the canonical source. The next successful sync overwrites server-side script edits.
 
-同步刻意不碰本机状态：`benchmark.env`、`__pycache__/`、`backups/`、`*.bak*`、`*.before-*` 都在排除列表里。
+Synchronization preserves local state by excluding `benchmark.env`, `__pycache__/`, `backups/`, `*.bak*`, and `*.before-*`.
 
-同步失败不会让这一晚的 benchmark 停摆：拉取失败、仓库不在 `main` 分支、`DASHBOARD_DIR` 未设，都只警告一句然后用手头已有的脚本继续跑。想完全关掉同步，在 `benchmark.env` 里设 `SYNC_DASHBOARD=0`。
+If the pull fails, the dashboard checkout is on a branch other than `main`, or `DASHBOARD_DIR` is unset, the sync step warns and the job runs the existing scripts. Set `SYNC_DASHBOARD=0` in `benchmark.env` to disable the sync step.
 
-想先看看会改什么：
+To preview what the sync would change, use the following command.
 
 ```bash
 BENCHMARK_CONFIG=$PWD/benchmark.env SYNC_DRY_RUN=1 ./sync_scripts.sh
 ```
 
-安装/移除定时任务：
+Install or remove the scheduled job with the corresponding command.
 
 ```bash
 ./install_cron.sh install
 ./install_cron.sh remove
 ```
 
-重复执行不会创建重复任务。
+Repeated installation leaves one cron entry.
 
-## 发布到看板
+## Publish to the dashboard
 
-`PUSH_DASHBOARD=0`（默认）只落盘，结果在 `$PROJECT_DIR/results/daily/<matrix_id>/`。
+`PUSH_DASHBOARD=0` is the default. It saves results locally under `$PROJECT_DIR/results/daily/<matrix_id>/`.
 
-`PUSH_DASHBOARD=1` 会在矩阵跑完之后，把结果提交进 `DASHBOARD_DIR` 指向的那个 clone 并重新生成站点数据。
+With `PUSH_DASHBOARD=1`, the runner finishes the matrix, commits the results to the `DASHBOARD_DIR` checkout, and rebuilds the site data.
 
-两个前提：
+Before enabling publication, check both conditions.
 
-1. **那个 clone 必须是你有 push 权限的仓库**——通常是你自己的 fork，不是 `DINGEde/vllm-gr-performance-dashboard`。
-2. **那个 clone 的工作树必须是干净的**。`daily_runner.sh:398` 只要看到 `git status --porcelain` 非空就拒绝发布。往里面手写文件（包括 `build_package.sh` 的产物）会一直卡住发布。
+1. **You need push access to the dashboard repository.** For an independent deployment, use a fork you control.
+2. **The dashboard working tree must be clean.** `daily_runner.sh:398` refuses to publish when `git status --porcelain` reports any changes. Keep manually generated files and `build_package.sh` output outside the checkout.
 
-> **同一套看板不要有两个发布者。** 看板的选点键是 `(日期, 场景, pipeline)`，不含主机名（`scripts/build_vllm_gr_dashboard.py:305`），所以第二台机器发同一天的同一个场景会**顶掉**第一台的点。要让同事也有一份看板，让他发到自己的 fork。
+> **Use one publisher per dashboard.** The dashboard can select one point when runs share a date, scenario, and pipeline, and the selection key in `scripts/build_vllm_gr_dashboard.py:305` has no host name. A second machine publishing the same scenario for the same day can replace the first machine's point. Give each independent publisher its own fork.
 
-`PUSH_DASHBOARD=1` 而 `DASHBOARD_DIR` 没设或不是 git 仓库时，runner 会在跑完整套矩阵**之后**才 `exit 2` 什么都不发。所以第一次配的时候先保持 0，确认数据落盘正常，再开。
+If `PUSH_DASHBOARD=1` and `DASHBOARD_DIR` is unset or points outside a Git checkout, the runner finishes the matrix and then exits with status `2` without publishing. Keep publishing disabled until you have confirmed that the runner saves results locally.
 
-## GPU 自动恢复
+## Automatic GPU recovery
 
-runner 会同时检查容器内 `nvidia-smi` 和 PyTorch CUDA。专用容器空闲但 NVML/CUDA 失效时，会自动重启一次并复检；检测到已有服务或离线 benchmark 时不会重启。可在配置中设置 `AUTO_RESTART_CONTAINER=0` 禁止自动恢复。
+The runner checks both `nvidia-smi` and PyTorch CUDA inside the container. If NVML or CUDA fails in an idle, dedicated container, it restarts the container once and checks again. An existing service or offline benchmark prevents the restart. Set `AUTO_RESTART_CONTAINER=0` to disable automatic recovery.
 
-## 分享给别人的另一种方式
+## Distribute the toolkit as an archive
 
-如果对方拿不到仓库，可以打一个 tar 包：
+Use a tar archive if the recipient cannot access the repository.
 
 ```bash
-./build_package.sh [输出路径]
+./build_package.sh [output path]
 ```
 
-它只收集离线看板所需的文件（含 `tests/` 与 `sync_scripts.sh`），排除 `benchmark.env`、凭据、缓存、结果和旧在线脚本，同时生成 SHA-256 校验文件。默认输出到 `/tmp`，**不要**让它落在看板仓库里——那会让发布一直失败（见上）。
+The package includes the files needed for the offline dashboard, including `tests/` and `sync_scripts.sh`. It excludes `benchmark.env`, credentials, caches, results, and legacy online scripts. It also includes a SHA-256 checksum file. The output defaults to `/tmp`. Keep the archive outside the dashboard checkout to avoid blocking publication.
 
-接收方解压到自己的 vllm-gr 检出的仓库根目录，创建 `benchmark.env`，跑通 `preflight.sh` 之后再装 cron。
+Recipients should unpack the archive into the root of their vLLM-GR checkout, create `benchmark.env`, run `preflight.sh` successfully, and then install the cron job.
 
-## 已知缺陷
+## Known limitations
 
-- 正式 `summary` 里没有记录工具包自己的版本，只有被测量源码的 `source.git_sha`。所以「这次跑的是哪版 `generate_summary.py`」在产物里查不到。
-- `generate_summary.py:317-322` 固定查 GPU 0，不管 `GPU_INDEX` 是多少（payload 里同时也硬编码了 `"hardware": "L20"` 和 `count: 1`）。
-- `generate_summary.py:289` 的 `tracked_clean` 默认 `True` 而 runner 从不传，所以这个已发布字段是没有验证过的。
-- 结果目录没有保留策略：一个 matrix 约 105 MB（大头是 `prepare_native_source.py` 每轮写一份的源码快照），每天一份。
+- The summary records the measured source revision in `source.git_sha`. It omits the toolkit revision, so the published results cannot identify the version of `generate_summary.py` that produced them.
+- `generate_summary.py:317-322` always queries GPU 0 regardless of `GPU_INDEX`. It also hardcodes `"hardware": "L20"` and `count: 1` in the payload.
+- `tracked_clean` defaults to `True` in `generate_summary.py:289`. The runner relies on the default without checking whether the worktree is clean.
+- The result directories have no retention policy. Each daily matrix takes about 105 MB, mostly from the source snapshot written by `prepare_native_source.py`.
 
 ## Model Runner V2 daily collection
 
