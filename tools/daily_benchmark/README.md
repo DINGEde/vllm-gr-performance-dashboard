@@ -235,15 +235,21 @@ Set `PROJECT_DIR` in `benchmark.env` to the vLLM-GR checkout mounted into the be
 
 ### Settings to review on a different host
 
-Use `benchmark.env` for the settings above. `SOURCE_BRANCH` defaults to `main`. The following values are set in code.
+Set the host paths and `GPU_INDEX` in `benchmark.env`. Review these settings
+before using the scripts on a different machine.
 
-| Location | Value | When to change it |
-|---|---|---|
-| Five `LD_LIBRARY_PATH` settings in `daily_runner.sh` | `/usr/local/cuda-13.0/compat:/usr/local/nvidia/lib64:/usr/local/cuda/lib64` | Update for a different CUDA version. |
-| `generate_summary.py:482` | `"hardware": "L20"` | Set the actual device label for hardware other than L20. |
-| `generate_summary.py:290` | `--container-image` defaults to `vllm-gr:dev` | Update if the image has a different name. |
-| `generate_summary.py:275` | `--repo-dir` defaults to `/opt/vllm-gr` | |
-| `run_offline_benchmark.py` | `--catalog` defaults to `/opt/vllm-gr/test_profilling/...` | |
+| Location | What to check |
+|---|---|
+| `NPY_DISABLE_CPU_FEATURES` in `daily_runner.sh` | The default disables `AVX512F,AVX512CD,AVX512_SKX` for the benchmark host's Xeon Gold 6133. Set the value for your host's CPU and NumPy build. Set it to an empty string to remove this override. |
+| `LD_LIBRARY_PATH` in `daily_runner.sh` | Check each container invocation. The current paths include the CUDA 13.0 compatibility libraries. Adapt them to your container image and driver. |
+| GPU collection in `generate_summary.py` | The GPU query uses `nvidia-smi --id=0`. Pass the configured benchmark device to the query and verify its index in the environment where the query runs. Use the measured device label and count in `environment.hardware` and `environment.gpu.count`, which currently default to `L20` and `1`. |
+| Image and checkout defaults in `generate_summary.py` | Check `--container-image` (default `vllm-gr:dev`) and `--repo-dir` (default `/opt/vllm-gr`). |
+| `run_offline_benchmark.py` | The default `--catalog` path is under `/opt/vllm-gr/test_profilling/`. Adjust it to match your mounted catalog if needed. |
+
+After the first smoke test, compare the summary's hardware, GPU name, count,
+memory, and driver with the device used by the benchmark. Then follow the
+[dashboard hardware and timeline settings](../../README.md#running-on-different-hardware-or-a-different-timeline)
+to check release grouping and both date cutoffs.
 
 ### Schedule time zone
 
@@ -326,7 +332,7 @@ Before enabling publication, check both conditions.
 1. **You need push access to the dashboard repository.** For an independent deployment, use a fork you control.
 2. **The dashboard working tree must be clean.** `daily_runner.sh:398` refuses to publish when `git status --porcelain` reports any changes. Keep manually generated files and `build_package.sh` output outside the checkout.
 
-> **Use one publisher per dashboard.** The dashboard can select one point when runs share a date, scenario, and pipeline, and the selection key in `scripts/build_vllm_gr_dashboard.py:305` has no host name. A second machine publishing the same scenario for the same day can replace the first machine's point. Give each independent publisher its own fork.
+> **Give independent publishers for the same hardware separate forks.** The GPU builder selects one point for a given date, scenario, pipeline, ModelRunner, hardware label, and release series. Host name is absent from that key, so overlapping results from two hosts in the same series can replace each other.
 
 If `PUSH_DASHBOARD=1` and `DASHBOARD_DIR` is unset or points outside a Git checkout, the runner finishes the matrix and then exits with status `2` without publishing. Keep publishing disabled until you have confirmed that the runner saves results locally.
 

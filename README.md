@@ -36,7 +36,7 @@ This repository is two halves, and they are deployed separately:
 | Half | What it is | Where it is documented |
 |---|---|---|
 | **Rendering** | The MkDocs site, the builders, and the GitHub Actions job that publishes it | this file |
-| **Data production** | The offline benchmark that manufactures the summaries this site renders | [`tools/daily_benchmark/README.md`](tools/daily_benchmark/README.md) |
+| **Data production** | The offline benchmark that produces the results displayed on the site | [CUDA GPU guide](tools/daily_benchmark/README.md) and [Ascend NPU V2 guide](tools/daily_benchmark/npu-v2.md) |
 
 You can deploy the site against the existing published data first, and add your own producer later.
 
@@ -71,6 +71,9 @@ It then rebuilds the dashboard data from `runs/`, runs `mkdocs build --strict`, 
 committed `docs/vllm-gr.md` and `docs/vllm-gr-dashboard-data.json` are snapshots; **the live site
 uses the copies CI regenerates from `runs/`.**
 
+The Ascend runner builds the NPU V2 Markdown and JSON snapshots on the runner host.
+Pages deploys the committed snapshots. See [NPU V2 publication](tools/daily_benchmark/npu-v2.md#adapt-hardware-labels-and-publish).
+
 ### Pin the same tool versions as CI
 
 The workflow pins Python 3.11 and `mkdocs==1.6.1`. Match them locally if you want a local
@@ -87,12 +90,18 @@ breaks the fetch with a 404 that shows up only at runtime, not at build time.
 
 ### Running on different hardware or a different timeline
 
-`scripts/build_vllm_gr_dashboard.py` and `scripts/benchmark_dashboard_schema.py` contain literals
-that describe the machine this dashboard was built for. Change them if yours differs:
+For a CUDA deployment, first set the runner's host options and make sure the
+generated summary identifies the device you actually measured.
+See [CUDA host and summary settings](tools/daily_benchmark/README.md#settings-to-review-on-a-different-host).
+Then adapt the GPU page and its data selection.
 
-| Location | Value | Effect if left alone |
-|---|---|---|
-| `scripts/build_vllm_gr_dashboard.py:13` | `DISPLAY_START_DATE = "2026-09-01"` | Runs before that date are silently dropped from the site |
-| `scripts/build_vllm_gr_dashboard.py:368` | `"gpu": "L20"` | The page labels your hardware L20 |
-| `scripts/build_vllm_gr_dashboard.py:380` | The intro sentence naming the GPU | Same, in prose |
-| `scripts/benchmark_dashboard_schema.py` | `CANONICAL_L20_HARDWARE`, `NPU_MACHINE_TO_HARDWARE` | The hardware filter buckets runs under the wrong label |
+| Location | What to check |
+|---|---|
+| `scripts/build_vllm_gr_dashboard.py` | Replace the L20 labels in the payload and page intro. Set `DISPLAY_START_DATE` for the history you want to include. |
+| `docs/javascripts/vllm-gr-dashboard.js` | Use the correct device labels in the chart and run details. Set `PERSISTENT_BEAM_TREND_START_DATE` for the persistent Beam Search trend. It filters chart points even after the Python builder includes them. |
+| `dashboard_release()` in the Python builder and `isVllm034()` in the JavaScript | Both currently identify the vLLM 0.34 series using the hardware label `L20` and the recorded runtime version. Update both predicates for your hardware and release series. Otherwise an H20 or H100 vLLM 0.34 result is classified as historical. |
+| `scripts/benchmark_dashboard_schema.py` | Review `CANONICAL_L20_HARDWARE` and `NPU_MACHINE_TO_HARDWARE` if you also use the site-wide hardware filter. |
+
+Smoke-test one workload and verify the archived hardware and runtime fields,
+the release series and the earliest expected date in the rendered page.
+For Ascend, use the [NPU V2 hardware and publication guide](tools/daily_benchmark/npu-v2.md).
