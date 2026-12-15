@@ -5,6 +5,11 @@ on:
     # 08:05 Asia/Shanghai, away from the top-of-hour queue.
     - cron: "5 0 * * *"
   workflow_dispatch:
+    inputs:
+      test_email:
+        description: Intentionally fail this manual run to test the GitHub notification
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -14,6 +19,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Trigger test failure for email notification
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.test_email }}
+        run: |
+          echo "## GitHub Actions 邮件测试" >> "$GITHUB_STEP_SUMMARY"
+          echo "这是手动触发的预期失败，用于验证邮件通知。实际看板数据未参与本次检查。" >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::邮件通知测试（预期失败）"
+          exit 1
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
