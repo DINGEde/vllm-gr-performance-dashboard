@@ -369,8 +369,10 @@ entry point exists and checks the actual Worker runner class before measuring.
 The results record the method and output mode. The dashboard uses the pipeline
 and Model Runner to place each result on its historical line.
 
-V2 uses native CUDA graph capture sizes for the full cold batch and shorter
-warm-cache suffixes. The customer row captures the full `4 × 4096 = 16384`
+V2 captures the full cold batch and the warm batch's uncached suffix.
+Prefix caching reuses complete KV blocks and leaves at least one token for
+logits. With 64-token KV blocks and block-aligned prompts, batch sizes 1, 2,
+and 4 use warm capture sizes of 64, 128, and 256 tokens respectively. The customer row captures the full `4 × 4096 = 16384`
 tokens and returns up to 1000 sequences per request, with per-parent candidates
 capped at 256. The results include the configured capture sizes, Prefill KV
 bound, and graph counters for replay and fallback.

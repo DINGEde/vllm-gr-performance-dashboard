@@ -23,6 +23,34 @@ def load_module():
     return module
 
 
+@pytest.mark.parametrize(
+    ("batch_size", "input_length", "warm_tokens"),
+    [
+        *((1, length, 64) for length in (512, 1024, 2048, 4096, 5120, 10240)),
+        *((2, length, 128) for length in (1024, 5120, 10240)),
+        *((4, length, 256) for length in (1024, 4096, 5120, 10240)),
+        (4, 1057, 132),
+    ],
+)
+def test_v2_capture_covers_the_cached_suffix(batch_size, input_length, warm_tokens):
+    module = load_module()
+    config = ModuleType("vllm.config")
+    config.CacheConfig = SimpleNamespace(DEFAULT_BLOCK_SIZE=64)
+    engine_kwargs = {"gr": {}}
+
+    with mock.patch.dict(sys.modules, {"vllm.config": config}):
+        graph = module.configure_prefill_graph(
+            engine_kwargs,
+            model_runner="v2",
+            batch_size=batch_size,
+            input_length=input_length,
+        )
+
+    buckets = engine_kwargs["compilation_config"]["cudagraph_capture_sizes"]
+    assert min(bucket for bucket in buckets if bucket >= warm_tokens) == warm_tokens
+    assert graph["prefill_graph_max_bucket"] == ((batch_size * input_length + 127) // 128) * 128
+
+
 @pytest.mark.parametrize("linkname", ["../vllm_gr/config/default_config.yaml", "../../outside.yaml"])
 def test_pinned_source_filter_handles_legacy_tarfile_symlink_check(tmp_path, monkeypatch, linkname):
     source = SCRIPT.with_name("prepare_native_source.py")
@@ -213,6 +241,9 @@ def test_gr_customer_config_keeps_v2_native_capture_at_16384(monkeypatch):
         catalog=Path("triples.json"), additional_config={}, v1_config=old_config,
         batch_size=4, candidate_width=schedule["candidate_width"], gr_config=gr,
     )
+    config = ModuleType("vllm.config")
+    config.CacheConfig = SimpleNamespace(DEFAULT_BLOCK_SIZE=64)
+    monkeypatch.setitem(sys.modules, "vllm.config", config)
     graphs = module.configure_prefill_graph(kwargs, model_runner="v2", batch_size=4, input_length=4096)
 
     assert "vllm_gr_config" not in kwargs
@@ -228,7 +259,7 @@ def test_gr_customer_config_keeps_v2_native_capture_at_16384(monkeypatch):
     assert gr["prefill_token_buckets"] is None
     assert gr["prefill_kv_bound"] == 4096
     capture_sizes = kwargs["compilation_config"]["cudagraph_capture_sizes"]
-    assert capture_sizes == graphs["prefill_token_buckets"] == [1, 2, 4, 8, 16, 32, 64, 128, 16384]
+    assert capture_sizes == graphs["prefill_token_buckets"] == [1, 2, 4, 8, 16, 32, 64, 128, 256, 16384]
     assert graphs["prefill_graph_max_bucket"] == 16384
 
 

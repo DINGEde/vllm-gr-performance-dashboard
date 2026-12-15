@@ -914,11 +914,19 @@ def configure_prefill_graph(
         # Pre-gr versions let this environment grid override native V2 sizes.
         os.environ.pop("VLLM_GR_PREFILL_GRAPH_MAX_BUCKET", None)
         os.environ.pop("VLLM_GR_PREFILL_GRAPH_BUCKET_STEP", None)
-        # Capture the full batch plus small cached suffixes. A full V1 grid
-        # wastes the KV budget when V2 profiles native FULL graphs.
+        from vllm.config import CacheConfig
+
+        block_size = engine_kwargs.get("block_size") or CacheConfig.DEFAULT_BLOCK_SIZE
+        # Prefix caching reuses complete blocks and leaves at least one token
+        # for logits. Capture that suffix for the whole warm batch so it does
+        # not get padded to the cold batch's graph.
+        cached_tokens = ((input_length - 1) // block_size) * block_size
+        warm_tokens = batch_size * (input_length - cached_tokens)
+        cold_tokens = batch_size * input_length
         buckets = sorted({
             1, 2, 4, 8, 16, 32, 64, 128,
-            ((batch_size * input_length + 127) // 128) * 128,
+            warm_tokens,
+            ((cold_tokens + 127) // 128) * 128,
         })
         engine_kwargs["compilation_config"] = {"cudagraph_capture_sizes": buckets}
         step = None
