@@ -1,0 +1,22 @@
+name: L20 dashboard daily watch
+
+on:
+  schedule:
+    # 08:05 Asia/Shanghai, away from the top-of-hour queue.
+    - cron: "5 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Check published L20 results
+        run: python scripts/check_l20_daily.py
