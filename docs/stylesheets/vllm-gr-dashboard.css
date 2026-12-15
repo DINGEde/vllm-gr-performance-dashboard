@@ -8,6 +8,7 @@
   --vgr-warn: #b56b16;
   --vgr-danger: #b83d45;
   color: var(--vgr-ink);
+  overflow-anchor: none;
 }
 
 .vgr-hero-label > .vgr-runtime-badge {
@@ -18,19 +19,35 @@
 }
 
 .vgr-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: 0.8rem;
+  position: sticky;
+  top: 0.5rem;
+  z-index: 10;
   margin: 1.2rem 0 1rem;
-  padding: 0.9rem 1rem;
+  padding: 0.7rem 1rem;
   border: 1px solid var(--vgr-line);
   border-radius: 14px;
-  background: var(--vgr-panel);
+  background: #fff;
+  box-shadow: 0 4px 16px rgba(20, 36, 51, 0.1);
+}
+
+.vgr-filter-controls {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content max-content;
+  align-items: end;
+  gap: 0.8rem;
+}
+
+.vgr-filter-toggle {
+  display: none;
+}
+
+.vgr-dashboard .vgr-section h2 {
+  scroll-margin-top: calc(var(--vgr-toolbar-height, 5rem) + 1rem);
 }
 
 .vgr-control {
   display: grid;
+  min-width: 0;
   gap: 0.28rem;
 }
 
@@ -43,7 +60,8 @@
 }
 
 .vgr-control select {
-  min-width: 150px;
+  width: 100%;
+  min-width: 0;
   height: 2.3rem;
   padding: 0 2rem 0 0.72rem;
   border: 1px solid var(--vgr-line);
@@ -556,12 +574,45 @@
   .vgr-run-result { display: none; }
 }
 
+@media (max-width: 760px) {
+  .vgr-toolbar { padding: 0.45rem 0.65rem; }
+  .vgr-filter-toggle {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    width: 100%;
+    min-height: 2.25rem;
+    padding: 0.25rem 0.4rem;
+    border: 0;
+    background: transparent;
+    color: var(--vgr-ink);
+    font: inherit;
+    text-align: left;
+  }
+  .vgr-filter-toggle::after {
+    content: "▾";
+    margin-left: auto;
+  }
+  .vgr-filter-toggle[aria-expanded="true"]::after { content: "▴"; }
+  #vgr-filter-scenario {
+    overflow: hidden;
+    color: var(--vgr-muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .vgr-filter-toggle[aria-expanded="false"] + .vgr-filter-controls { display: none; }
+  .vgr-filter-controls {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+    padding: 0.35rem 0 0.2rem;
+  }
+  .vgr-filter-controls .vgr-control:has(#vgr-scenario),
+  .vgr-count { grid-column: 1 / -1; }
+  .vgr-count { margin-left: 0 !important; }
+}
+
 @media (max-width: 640px) {
   .vgr-config-grid { grid-template-columns: 1fr; }
-  .vgr-toolbar { align-items: stretch; }
-  .vgr-control,
-  .vgr-control select { width: 100%; }
-  .vgr-count { width: 100%; margin-left: 0 !important; }
   .vgr-kpi-grid { grid-template-columns: 1fr; }
   .vgr-run-row { grid-template-columns: 1fr; }
   .vgr-run-select { grid-template-columns: 1fr; }

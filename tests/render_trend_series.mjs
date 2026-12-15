@@ -67,7 +67,12 @@ function loadInstrumented(code) {
   );
   const sandbox = {
     document: { readyState: "complete", getElementById: () => null, addEventListener: () => {} },
-    window: { location: { href: "https://example.invalid/vllm-gr/" } },
+    window: {
+      location: { href: "https://example.invalid/vllm-gr/" },
+      innerHeight: 900,
+      setDashboardScenarioOptions() {},
+    },
+    ResizeObserver: class { observe() {} },
     URL,
     console,
   };
@@ -240,8 +245,11 @@ for (const scenario of data.scenarios) {
 const elements = new Map();
 trend.document.getElementById = (id) => {
   if (!elements.has(id)) elements.set(id, {
-    innerHTML: "", textContent: "", value: "",
-    addEventListener(event, callback) { this[event] = callback; }, querySelectorAll() { return []; },
+    innerHTML: "", textContent: "", value: "", selectedOptions: [],
+    addEventListener(event, callback) { this[event] = callback; },
+    querySelector() { return { addEventListener() {} }; },
+    querySelectorAll() { return []; },
+    getBoundingClientRect() { return { bottom: 80 }; },
   });
   return elements.get(id);
 };

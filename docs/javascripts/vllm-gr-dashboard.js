@@ -961,6 +961,16 @@
     const stageFigure = document.getElementById("vgr-stage-figure");
     const config = document.getElementById("vgr-config");
     const history = document.getElementById("vgr-run-history");
+    const toolbar = document.getElementById("vgr-toolbar");
+    const filterToggle = toolbar.querySelector(".vgr-filter-toggle");
+    const filterScenario = document.getElementById("vgr-filter-scenario");
+    filterToggle.addEventListener("click", () => {
+      const expanded = filterToggle.getAttribute("aria-expanded") === "true";
+      filterToggle.setAttribute("aria-expanded", String(!expanded));
+    });
+    new ResizeObserver(() => {
+      root.style.setProperty("--vgr-toolbar-height", `${toolbar.offsetHeight}px`);
+    }).observe(toolbar);
     const repoBase = repositoryBase(data.runs);
     let selectedId = null;
     const diagnosticMetrics = [...new Map([...data.diagnostic_metrics, ...Object.values(data.diagnostic_metrics_by_release || {}).flat()]
@@ -1013,6 +1023,7 @@
       if (selected) selectedId = selected.run.id;
       const percentile = percentileSelect.value;
       const statLabel = percentile.toUpperCase();
+      filterScenario.textContent = scenarioSelect.selectedOptions[0]?.textContent || "";
       count.textContent = `${runs.length} run${runs.length === 1 ? "" : "s"} shown`;
       coreTrendsTitle.textContent = `${data.core_metrics.length} core metric trends · ${statLabel}`;
       diagnosticTrendsTitle.textContent = `${diagnosticMetrics.length} compute and diagnostic trends · ${statLabel}`;
@@ -1034,11 +1045,40 @@
       }, repoBase);
     }
 
-    [scenarioSelect, percentileSelect].forEach((control) => control.addEventListener("change", refresh));
-    runnerSelect.addEventListener("change", () => {
-      updateScenarios();
+    function refreshFilters(updateOptions = false) {
+      const readingLine = Math.max(0, toolbar.getBoundingClientRect().bottom) + 8;
+      // Keep the active section in view even if the data above it changes height.
+      const section = readingLine < window.innerHeight
+        ? [...root.querySelectorAll(":scope > section")].find((item) => {
+          const rect = item.getBoundingClientRect();
+          return rect.bottom > readingLine && rect.top < window.innerHeight;
+        })
+        : null;
+      // Trend cards are recreated on refresh. Their order within a section is stable.
+      const cardIndex = section
+        ? [...section.querySelectorAll(".vgr-trend-card")].findIndex((card) => {
+          const rect = card.getBoundingClientRect();
+          return rect.top <= readingLine && rect.bottom > readingLine;
+        })
+        : -1;
+      const anchor = () => cardIndex < 0
+        ? section
+        : section.querySelectorAll(".vgr-trend-card")[cardIndex] || section;
+      const previous = anchor()?.getBoundingClientRect();
+      const readingOffset = previous ? readingLine - previous.top : 0;
+      if (updateOptions) updateScenarios();
       refresh();
+      const current = anchor()?.getBoundingClientRect();
+      if (current) {
+        const offset = Math.min(readingOffset, Math.max(0, current.height - 1));
+        window.scrollBy({ top: current.top + offset - readingLine, behavior: "instant" });
+      }
+    }
+
+    [scenarioSelect, percentileSelect].forEach((control) => {
+      control.addEventListener("change", () => refreshFilters());
     });
+    runnerSelect.addEventListener("change", () => refreshFilters(true));
     updateScenarios();
     refresh();
   }
