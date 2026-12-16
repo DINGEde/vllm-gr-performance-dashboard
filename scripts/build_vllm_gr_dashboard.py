@@ -11,6 +11,9 @@ from typing import Any
 
 SCHEMA_VERSION = "vllm-gr.daily.v1"
 SUMMARY_NAME = "vllm-gr-summary.json"
+SGLANG_SCHEMA_VERSION = "sglang.daily.v1"
+SGLANG_SUMMARY_NAME = "sglang-summary.json"
+SGLANG_BACKEND = "sglang-offline"
 DISPLAY_START_DATE = "2026-09-01"
 LEGACY_PIPELINE = "legacy-beam-search"
 PERSISTENT_BEAM_PIPELINE = "beam-search-v1-async-final-output-pr396"
@@ -295,6 +298,156 @@ def validate_summary(data: dict[str, Any]) -> None:
         raise ValueError("production run id must include run.date")
 
 
+def require_int(data: dict[str, Any], key: str, *, minimum: int = 0) -> int:
+    value = data.get(key)
+    if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
+        raise ValueError(f"{key} must be an integer >= {minimum}")
+    return value
+
+
+def require_number(data: dict[str, Any], key: str) -> float:
+    value = data.get(key)
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
+        raise ValueError(f"{key} must be a non-negative number")
+    return float(value)
+
+
+def validate_sglang_summary(data: dict[str, Any]) -> None:
+    """Validate one ``sglang.daily.v1`` summary (constrained-beam E2E only)."""
+    if data.get("schema_version") != SGLANG_SCHEMA_VERSION:
+        raise ValueError(f"schema_version must be {SGLANG_SCHEMA_VERSION!r}")
+
+    run = require_object(data, "run")
+    run_id = require_nonempty_string(run, "id")
+    run_date = require_nonempty_string(run, "date")
+    validate_iso_date(run_date, "run.date")
+    validate_iso_datetime(require_nonempty_string(run, "started_at"), "run.started_at")
+    validate_iso_datetime(require_nonempty_string(run, "finished_at"), "run.finished_at")
+    if run.get("status") not in {"success", "failed", "invalid"}:
+        raise ValueError("run.status must be success, failed, or invalid")
+    for flag in ("trend_eligible", "baseline_eligible"):
+        if not isinstance(run.get(flag), bool):
+            raise ValueError(f"run.{flag} must be boolean")
+    reasons = run.get("qualification_reasons")
+    if not isinstance(reasons, list) or any(not isinstance(item, str) for item in reasons):
+        raise ValueError("run.qualification_reasons must be a string array")
+
+    source = require_object(data, "source")
+    require_nonempty_string(source, "repository")
+    if not re.match(r"^[0-9a-f]{7,40}$", require_nonempty_string(source, "git_sha")):
+        raise ValueError("source.git_sha must be a git sha")
+    if not isinstance(source.get("tracked_clean"), bool):
+        raise ValueError("source.tracked_clean must be boolean")
+
+    environment = require_object(data, "environment")
+    require_nonempty_string(environment, "host")
+    require_nonempty_string(environment, "hardware")
+    gpu = require_object(environment, "gpu")
+    require_int(gpu, "count", minimum=1)
+    require_nonempty_string(gpu, "name")
+    require_int(gpu, "memory_mib", minimum=1)
+    require_nonempty_string(gpu, "driver_version")
+    container = require_object(environment, "container")
+    require_nonempty_string(container, "name")
+    require_nonempty_string(container, "image")
+    runtime = require_object(environment, "runtime")
+    require_nonempty_string(runtime, "sglang_version")
+    require_nonempty_string(runtime, "torch_version")
+
+    model = require_object(data, "model")
+    require_nonempty_string(model, "id")
+    if model.get("generation_config_source") not in {"model", "vllm", "explicit"}:
+        raise ValueError("model.generation_config_source is invalid")
+    require_object(model, "trie")
+
+    dataset = require_object(data, "dataset")
+    if dataset.get("kind") not in {"real", "synthetic-smoke", "synthetic-control"}:
+        raise ValueError("dataset.kind is invalid")
+    if not isinstance(dataset.get("representative"), bool):
+        raise ValueError("dataset.representative must be boolean")
+    for key in ("name", "task", "path"):
+        require_nonempty_string(dataset, key)
+    selection = require_object(dataset, "selection")
+    sample_count = require_int(selection, "sample_count", minimum=1)
+    if selection.get("strategy") not in {"fixed-manifest", "seeded-sample", "all", "generated"}:
+        raise ValueError("dataset.selection.strategy is invalid")
+    if not isinstance(selection.get("shuffle"), bool):
+        raise ValueError("dataset.selection.shuffle must be boolean")
+
+    scenario = require_object(data, "scenario")
+    require_nonempty_string(scenario, "name")
+    require_nonempty_string(scenario, "key")
+    require_nonempty_string(scenario, "endpoint")
+    require_nonempty_string(scenario, "pipeline_version")
+    if scenario.get("backend") != SGLANG_BACKEND:
+        raise ValueError(f"scenario.backend must be {SGLANG_BACKEND!r}")
+    if scenario.get("execution_mode") != "offline":
+        raise ValueError("sglang summaries are offline-only")
+    if not isinstance(scenario.get("beam_search"), bool):
+        raise ValueError("scenario.beam_search must be boolean")
+    num_prompts = require_int(scenario, "num_prompts", minimum=1)
+    if sample_count != num_prompts:
+        raise ValueError("dataset sample_count must equal scenario num_prompts")
+    for key in ("n", "batch_size", "input_tokens_target", "max_concurrency"):
+        require_int(scenario, key, minimum=1)
+    require_int(scenario, "warmup_requests", minimum=0)
+    sweep = require_object(scenario, "sweep")
+    if sweep.get("axis") not in {"beam_width", "input_length", "batch_size"}:
+        raise ValueError("scenario.sweep.axis is invalid")
+    require_int(sweep, "beam_width", minimum=1)
+    require_int(sweep, "input_tokens", minimum=1)
+    require_object(scenario, "server_args")
+    require_object(scenario, "benchmark_args")
+
+    results = require_object(data, "results")
+    requests = require_object(results, "requests")
+    completed = require_int(requests, "completed", minimum=0)
+    failed = require_int(requests, "failed", minimum=0)
+    if completed + failed != num_prompts:
+        raise ValueError("completed + failed must equal scenario num_prompts")
+    if require_number(results, "duration_seconds") <= 0:
+        raise ValueError("results.duration_seconds must be positive")
+    tokens = require_object(results, "tokens")
+    require_int(tokens, "input_total", minimum=0)
+    require_int(tokens, "output_total", minimum=0)
+    if tokens.get("output_semantics") not in {"single-sequence", "beam-aggregate", "unknown"}:
+        raise ValueError("results.tokens.output_semantics is invalid")
+    throughput = require_object(results, "throughput")
+    for key in ("requests_per_second", "output_tokens_per_second", "total_tokens_per_second"):
+        require_number(throughput, key)
+    latency = require_object(results, "latency_ms")
+    for name in OFFLINE_LATENCY_METRICS:
+        validate_latency_distribution(name, require_object(latency, name))
+    samples = require_object(results, "samples")
+    for name in ("e2el_ms", "e2el_hit_ms", "input_tokens", "output_tokens"):
+        values = samples.get(name)
+        if not isinstance(values, list):
+            raise ValueError(f"results.samples.{name} must be an array")
+        if len(values) != completed:
+            raise ValueError(f"results.samples.{name} must contain one value per completed request")
+    if not isinstance(data.get("artifacts"), list):
+        raise ValueError("artifacts must be an array")
+    protocol = require_object(data, "protocol")
+    require_nonempty_string(protocol, "name")
+    require_object(protocol, "beam")
+
+    baseline_eligible = run["baseline_eligible"]
+    trend_eligible = run["trend_eligible"]
+    if baseline_eligible:
+        if run["status"] != "success" or failed:
+            raise ValueError("baseline-eligible run must succeed with zero failed requests")
+        if dataset.get("kind") != "real" or dataset.get("representative") is not True:
+            raise ValueError("baseline-eligible run must use a representative real dataset")
+        if not dataset.get("sha256") or not selection.get("sample_ids_sha256"):
+            raise ValueError("baseline-eligible run must pin dataset and sample IDs with SHA-256")
+        if scenario.get("warmup_requests", 0) < 1:
+            raise ValueError("baseline-eligible run must include warmup requests")
+    if trend_eligible and not baseline_eligible:
+        raise ValueError("trend-eligible run must also be baseline eligible")
+    if not run_id.startswith("p0-") and run_date not in run_id:
+        raise ValueError("production run id must include run.date")
+
+
 def pipeline_version(scenario: dict[str, Any]) -> str:
     return scenario.get("pipeline_version") or (
         PERSISTENT_BEAM_PIPELINE if scenario.get("beam_execution_mode") == "v1" else LEGACY_PIPELINE
@@ -333,6 +486,25 @@ def discover_runs(source: Path) -> list[dict[str, Any]]:
             and scenario_key not in RETIRED_SCENARIOS
         ):
             candidates.append({"path": path.as_posix(), "summary": data, "phase_version": phase_version})
+    # sglang summaries join the same run list so the E2E trends overlay their
+    # series. scenario.backend and the pipeline version keep them separate from
+    # vllm-gr points instead of merging them into a vllm-gr line.
+    for path in sorted(source.rglob(SGLANG_SUMMARY_NAME)):
+        data = load_json(path)
+        try:
+            validate_sglang_summary(data)
+        except ValueError as exc:
+            raise ValueError(f"{path}: {exc}") from exc
+        scenario = data["scenario"]
+        benchmark_args = scenario.get("benchmark_args", {})
+        phase_version = benchmark_args.get("phase_definition", {}).get("version")
+        scenario_key = scenario.get("key", f"beam{scenario.get('n', 'unknown')}-legacy")
+        if (
+            data["run"]["date"] >= DISPLAY_START_DATE
+            and scenario.get("execution_mode") == "offline"
+            and scenario_key not in RETIRED_SCENARIOS
+        ):
+            candidates.append({"path": path.as_posix(), "summary": data, "phase_version": phase_version})
     # Keep the historical series across methodology revisions, but select only
     # the newest available phase for each natural-day/scenario/release cell.
     # The UI breaks the line where the measurement version changes.
@@ -351,6 +523,7 @@ def discover_runs(source: Path) -> list[dict[str, Any]]:
             runner,
             summary["environment"]["hardware"],
             dashboard_release(summary),
+            scenario.get("backend", ""),
         )
         previous = selected.get(key)
         item_rank = phase_rank.get(item["phase_version"], len(phase_rank))
@@ -395,19 +568,37 @@ def active_diagnostic_metric_keys(summaries: list[dict[str, Any]]) -> set[str]:
 
 def build_payload(runs: list[dict[str, Any]]) -> dict[str, Any]:
     summaries = [item["summary"] for item in runs]
-    phase_versions = sorted({item["phase_version"] for item in runs if item["phase_version"]})
+    # sglang runs carry no vllm-gr diagnostic sample and no vllm runtime version,
+    # so the vllm-gr-only payload fields are derived from the vllm-gr summaries.
+    vllm_summaries = [
+        item for item in summaries if item.get("schema_version") == SCHEMA_VERSION
+    ]
+    phase_versions = sorted({
+        item["phase_version"]
+        for item in runs
+        if item["phase_version"] and item["summary"].get("schema_version") == SCHEMA_VERSION
+    })
     active_version = phase_versions[0] if len(phase_versions) == 1 else "mixed"
     scenarios = {}
+    scenario_backend: dict[str, str] = {}
     scenario_batch: dict[str, int] = {}
     for item in summaries:
         scenario = item["scenario"]
         key = scenario.get("key", f"beam{scenario.get('n', 'unknown')}-legacy")
-        scenarios[key] = {
-            "key": key,
-            "label": scenario["name"],
-            "beam_width": scenario.get("n"),
-            "input_tokens": scenario.get("input_tokens_target"),
-        }
+        backend = scenario.get("backend", "")
+        previous_backend = scenario_backend.get(key)
+        if previous_backend is None or (
+            previous_backend == SGLANG_BACKEND and backend != SGLANG_BACKEND
+        ):
+            # One picker row per scenario key; the vllm-gr label wins when both
+            # engines measured the same matrix cell.
+            scenarios[key] = {
+                "key": key,
+                "label": scenario["name"],
+                "beam_width": scenario.get("n"),
+                "input_tokens": scenario.get("input_tokens_target"),
+            }
+            scenario_backend[key] = backend
         if key == CUSTOMER_SCENARIO["key"]:
             # The customer row is a workload profile, not a sweep point, so the
             # renderer keeps it out of the default landing selection.
@@ -416,10 +607,10 @@ def build_payload(runs: list[dict[str, Any]]) -> dict[str, Any]:
         # ``scenario``, so the picker record stays as it was.
         scenario_batch[key] = max(scenario_batch.get(key, 1), scenario.get("batch_size") or 1)
     core_metrics = list(CORE_METRICS)
-    active_diagnostic = active_diagnostic_metric_keys(summaries)
+    active_diagnostic = active_diagnostic_metric_keys(vllm_summaries)
     diagnostic_metrics = [metric for metric in DIAGNOSTIC_METRICS if metric["key"] in active_diagnostic]
     release_summaries: dict[str, list[dict[str, Any]]] = {"0.34": [], "historical": []}
-    for summary in summaries:
+    for summary in vllm_summaries:
         release_summaries[dashboard_release(summary)].append(summary)
     diagnostic_metrics_by_release = {}
     for release, members in release_summaries.items():
@@ -498,7 +689,7 @@ def dashboard_markdown(has_runs: bool) -> str:
             '    <div id="vgr-miss-hit-breakdown" aria-live="polite"></div>',
             "  </section>",
             '  <section class="vgr-section">',
-            '    <div class="vgr-section-head"><div><p class="vgr-kicker">Established metrics</p><h2 id="vgr-core-trends-title">Core performance history</h2></div><p>Purple diamonds and dashed lines identify vLLM 0.34. Dotted segments mark a measurement-version change.</p></div>',
+            '    <div class="vgr-section-head"><div><p class="vgr-kicker">Established metrics</p><h2 id="vgr-core-trends-title">Core performance history</h2></div><p>Purple diamonds and dashed lines identify vLLM 0.34. The teal dashed line is the sglang constrained-beam comparison series. Dotted segments mark a measurement-version change.</p></div>',
             '    <div class="vgr-trend-grid" id="vgr-core-trend-grid" aria-live="polite"></div>',
             "  </section>",
             '  <section class="vgr-section">',
@@ -511,7 +702,7 @@ def dashboard_markdown(has_runs: bool) -> str:
             '    <div class="vgr-section-head"><div><p class="vgr-kicker">Stage execution</p><h2>Additive stage decomposition · mean only</h2></div><p>Arithmetic means over the diagnostic sample: the decomposition is additive for means, so the Statistic selector above does not apply to this section.</p></div>',
             '    <div id="vgr-stage-figure" aria-live="polite"></div>',
             "  </section>",
-            '  <section class="vgr-section"><div class="vgr-section-head"><div><p class="vgr-kicker">Methodology</p><h2>Metric definitions</h2></div><p>How to read and compare the values.</p></div><div class="vgr-methodology"><p><strong>Canonical Offline E2E hit/miss</strong> measures each <code>reset → measured miss → identical measured hit</code> pair with one outer monotonic clock per call and a final CUDA completion fence. The timed interval includes construction of the API return value. The benchmark checks the returned results after timing ends.</p><p><strong>GPU compute</strong>: Prefill GPU compute sums CUDA intervals covering model-forward/compute-logits and sample/beam initialization. Decode GPU compute sums each Decode graph replay and sample/beam-advance interval. These events exclude dispatch, Decode CPU preparation, and inter-stage queue gaps. They bracket GPU enqueue clusters and are a low-overhead daily approximation; exact kernel-busy time still requires CUPTI or Nsight.</p><p><strong>Prefill / Decode device spans</strong>: collected in a smaller post-canonical pass after every official E2E sample has finished, with Worker probes disabled. Legacy points use the legacy token-loop host boundary. The persistent Beam Search pipeline records spans on the single FIFO compute stream. They include GPU compute plus device idle caused by CPU launch or queue waits. The spans are additive and sum with <strong>Host overhead</strong> back to diagnostic E2E. <strong>Prefill/Decode device wait</strong> is the corresponding span minus GPU compute. <strong>Prefill dispatch wait</strong> is submit to Prefill stage entry, <strong>Prefill / Decode CPU lead</strong> is how far CPU Decode preparation leads GPU Prefill completion, and <strong>Prefill output consumed</strong> marks the later EngineCore-visible boundary.</p><p>Daily collection uses <strong>Model Runner V2</strong>. The picker also opens V1 history, and older E2E-only V2 runs have no stage values.</p><p>The <strong>Pipeline series</strong> follows the pipeline version and Model Runner. The persistent Beam Search pipeline used <code>beam_search_v1</code> before upstream PR #784 and uses <code>beam_search</code> after it. Current GPU collection explicitly requests <code>compact</code> output. Early legacy <code>beam_search</code> runs keep their own series. The persistent Beam Search series starts at <code>2026-09-18</code>, when its stage definitions were settled.</p><p><strong>Average (Mean)</strong>: arithmetic mean over the relevant canonical or stage observations. The measurement source is shown beside every chart and comparison card.</p><p><strong>Daily trend and PRs</strong>: each date runs only that day\'s latest <code>main</code> snapshot; the system does not rerun the preceding SHA. Trend points show PRs merged since the preceding published daily snapshot.</p></div></section>',
+            '  <section class="vgr-section"><div class="vgr-section-head"><div><p class="vgr-kicker">Methodology</p><h2>Metric definitions</h2></div><p>How to read and compare the values.</p></div><div class="vgr-methodology"><p><strong>sglang comparison series</strong>: the teal dashed series on the E2E miss/hit charts is the sglang daily constrained-beam run (<code>sglang.daily.v1</code>): same model, dataset sample and scenario matrix as vllm-gr, timed as flush → timed beam miss → untimed plain seed → timed beam hit with one outer monotonic clock and a final CUDA fence. It is an engine comparison, not a vllm-gr regression point, so it has no stage diagnostics and is not selectable in the run history.</p><p><strong>Canonical Offline E2E hit/miss</strong> measures each <code>reset → measured miss → identical measured hit</code> pair with one outer monotonic clock per call and a final CUDA completion fence. The timed interval includes construction of the API return value. The benchmark checks the returned results after timing ends.</p><p><strong>GPU compute</strong>: Prefill GPU compute sums CUDA intervals covering model-forward/compute-logits and sample/beam initialization. Decode GPU compute sums each Decode graph replay and sample/beam-advance interval. These events exclude dispatch, Decode CPU preparation, and inter-stage queue gaps. They bracket GPU enqueue clusters and are a low-overhead daily approximation; exact kernel-busy time still requires CUPTI or Nsight.</p><p><strong>Prefill / Decode device spans</strong>: collected in a smaller post-canonical pass after every official E2E sample has finished, with Worker probes disabled. Legacy points use the legacy token-loop host boundary. The persistent Beam Search pipeline records spans on the single FIFO compute stream. They include GPU compute plus device idle caused by CPU launch or queue waits. The spans are additive and sum with <strong>Host overhead</strong> back to diagnostic E2E. <strong>Prefill/Decode device wait</strong> is the corresponding span minus GPU compute. <strong>Prefill dispatch wait</strong> is submit to Prefill stage entry, <strong>Prefill / Decode CPU lead</strong> is how far CPU Decode preparation leads GPU Prefill completion, and <strong>Prefill output consumed</strong> marks the later EngineCore-visible boundary.</p><p>Daily collection uses <strong>Model Runner V2</strong>. The picker also opens V1 history, and older E2E-only V2 runs have no stage values.</p><p>The <strong>Pipeline series</strong> follows the pipeline version and Model Runner. The persistent Beam Search pipeline used <code>beam_search_v1</code> before upstream PR #784 and uses <code>beam_search</code> after it. Current GPU collection explicitly requests <code>compact</code> output. Early legacy <code>beam_search</code> runs keep their own series. The persistent Beam Search series starts at <code>2026-09-18</code>, when its stage definitions were settled.</p><p><strong>Average (Mean)</strong>: arithmetic mean over the relevant canonical or stage observations. The measurement source is shown beside every chart and comparison card.</p><p><strong>Daily trend and PRs</strong>: each date runs only that day\'s latest <code>main</code> snapshot; the system does not rerun the preceding SHA. Trend points show PRs merged since the preceding published daily snapshot.</p></div></section>',
             '  <section class="vgr-section"><div class="vgr-section-head"><div><p class="vgr-kicker">Evidence</p><h2>Run history</h2></div><p>Select a run to inspect its configuration.</p></div><div id="vgr-run-history"></div></section>',
             "</div>",
             "",

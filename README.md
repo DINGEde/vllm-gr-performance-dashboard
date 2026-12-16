@@ -29,6 +29,17 @@ vllm-gr daily summaries are named `vllm-gr-summary.json` and follow
 `schemas/vllm-gr-daily-summary.schema.json`. Synthetic and unqualified runs remain visible in the
 vllm-gr page and can be excluded with the qualified-only production-trend filter.
 
+sglang comparison summaries are named `sglang-summary.json` under
+`runs/sglang/L20/<date>/...` and carry `schema_version: "sglang.daily.v1"`. They cover the
+constrained-beam E2E miss/hit metrics only (same model, dataset sample and scenario matrix as the
+vllm-gr daily runs) and are built with `tools/sglang_benchmark/build_sglang_summary.py` from the
+runner's `step4-e2e-record.json` and `onerec-constrained-e2e.json`. The runner sets
+`SGLANG_ENABLE_BEAM_DECODE_GRAPH=1` and `SGLANG_ENABLE_BEAM_TRIE_SELECTION_GRAPH=1`: with sglang's
+default eager beam decode the batch-1 hit carries a ~174 ms floor regardless of input length. They
+join the same dashboard payload and render as their own series (teal, dashed) on the E2E trend
+charts; they are not part of the vllm-gr Model Runner picker, the run history or the stage
+diagnostics.
+
 ## Deploy your own copy
 
 This repository is two halves, and they are deployed separately:

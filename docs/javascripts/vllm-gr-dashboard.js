@@ -112,11 +112,26 @@
     return run.environment?.hardware === "L20" && /^0\.34(?:[.+-]|$)/.test(vllmRuntimeVersion(run));
   }
 
+  // sglang daily summaries (sglang.daily.v1) ride the same payload and the same
+  // E2E trend charts, but they are a different engine: they keep their own
+  // series, legend entry and marker style, and stay out of the vllm-gr runner
+  // picker and run history.
+  function isSglang(run) {
+    return run?.schema_version === "sglang.daily.v1" || run?.scenario?.backend === "sglang-offline";
+  }
+
+  function sglangRuntimeVersion(run) {
+    const version = run.environment?.runtime?.sglang_version;
+    return typeof version === "string" ? version.trim() : "";
+  }
+
   function trendSeriesLabel(run) {
+    if (isSglang(run)) return `sglang · ${pipelineLabel(run)}`;
     return `${isVllm034(run) ? "vLLM 0.34" : "Historical"} · ${pipelineLabel(run)}`;
   }
 
   function modelRunner(run) {
+    if (isSglang(run)) return "sglang";
     return run.scenario?.server_args?.model_runner || "v1";
   }
 
@@ -133,6 +148,7 @@
   }
 
   function pipelineLabel(run) {
+    if (isSglang(run)) return "trie-constrained beam";
     return pipelineVersion(run) === LEGACY_PIPELINE
       ? "Legacy beam_search"
       : `Model Runner ${modelRunner(run).toUpperCase()}`;
@@ -292,10 +308,16 @@
       grid.push(`<line x1="${left}" y1="${yy}" x2="${width - right}" y2="${yy}" class="vgr-grid-line"/>`);
       grid.push(`<text x="${left - 12}" y="${yy + 4}" text-anchor="end" class="vgr-axis-label">${escapeHtml(fmt(value))}</text>`);
     }
-    const hasLegacyPipeline = points.some(({ run }) => !isVllm034(run) && pipelineVersion(run) === LEGACY_PIPELINE);
+    const hasLegacyPipeline = points.some(({ run }) => !isVllm034(run) && !isSglang(run) && pipelineVersion(run) === LEGACY_PIPELINE);
     function seriesStyle(run) {
+      if (isSglang(run)) return " is-sglang";
       if (isVllm034(run)) return " is-vllm-034";
       return hasLegacyPipeline && pipelineVersion(run) !== LEGACY_PIPELINE ? " is-historical-persistent" : "";
+    }
+    // vllm-gr history first, the sglang comparison series next, vLLM 0.34 last.
+    function seriesOrder(run) {
+      if (isVllm034(run)) return 2;
+      return isSglang(run) ? 1 : 0;
     }
 
     const grouped = new Map();
@@ -307,7 +329,7 @@
       grouped.get(key).push(point);
       legendSeries.set(versions, point.run);
     }
-    const series = [...grouped.values()].sort(([first], [second]) => Number(isVllm034(first.run)) - Number(isVllm034(second.run)));
+    const series = [...grouped.values()].sort(([first], [second]) => seriesOrder(first.run) - seriesOrder(second.run));
     const segments = series.map((seriesPoints) => {
       seriesPoints.sort((a, b) => a.run.run.date.localeCompare(b.run.run.date));
       return seriesPoints.slice(1).map((point, index) => {
@@ -324,7 +346,9 @@
       const yy = y(point.value);
       const release = isVllm034(point.run);
       const version = vllmRuntimeVersion(point.run);
-      const title = [point.run.run.date, point.run.scenario.name, version ? `vLLM ${version}` : "Version unrecorded",
+      const sglangVersion = sglangRuntimeVersion(point.run);
+      const versionLabel = version ? `vLLM ${version}` : sglangVersion ? `sglang ${sglangVersion}` : "Version unrecorded";
+      const title = [point.run.run.date, point.run.scenario.name, versionLabel,
         pipelineLabel(point.run), sourceLabel(point.run), metricSeriesVersion(point.run, meta.measurement), `${fmt(point.value)} ${meta.unit}`].join(" · ");
       const marker = release
         ? `<polygon points="${xx},${yy - 9} ${xx + 9},${yy} ${xx},${yy + 9} ${xx - 9},${yy}"><title>${escapeHtml(title)}</title></polygon>`
@@ -335,9 +359,9 @@
       return `<g class="vgr-point${seriesStyle(point.run)}">${marker}${valueLabel}</g>`;
     }).join("")).join("");
     const xLabels = labelIndexes.map((index) => `<text x="${x(dates[index])}" y="${height - 58}" text-anchor="middle" class="vgr-axis-label">${escapeHtml(dates[index].slice(5))}</text>`).join("");
-    const legend = [...legendSeries.values()].sort((a, b) => Number(isVllm034(a)) - Number(isVllm034(b)))
+    const legend = [...legendSeries.values()].sort((a, b) => seriesOrder(a) - seriesOrder(b))
       .map((run, index) => {
-        return `<g transform="translate(${left + index * 224}, ${height - 34})" class="vgr-series-legend"><line x1="0" y1="0" x2="24" y2="0" class="vgr-trend-line${seriesStyle(run)}"/><text x="31" y="4" class="vgr-axis-label">${escapeHtml(trendSeriesLabel(run))}</text></g>`;
+        return `<g transform="translate(${left + index * 240}, ${height - 34})" class="vgr-series-legend"><line x1="0" y1="0" x2="24" y2="0" class="vgr-trend-line${seriesStyle(run)}"/><text x="31" y="4" class="vgr-axis-label">${escapeHtml(trendSeriesLabel(run))}</text></g>`;
       }).join("");
     return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(meta.label)} ${escapeHtml(percentile)} daily trend"><text x="18" y="${top + plotH / 2}" transform="rotate(-90 18 ${top + plotH / 2})" text-anchor="middle" class="vgr-axis-title">${escapeHtml(meta.label)} (${escapeHtml(meta.unit)})</text>${grid.join("")}${segments}${marks}${xLabels}${legend}<text x="${left + plotW / 2}" y="${height - 4}" text-anchor="middle" class="vgr-axis-title">Run date</text></svg>`;
   }
@@ -978,7 +1002,7 @@
     percentileSelect.innerHTML = data.percentiles.map((item) => `<option value="${escapeHtml(item)}">${escapeHtml(item.toUpperCase())}</option>`).join("");
     percentileSelect.value = "mean";
 
-    const runners = [...new Set(data.runs.map(modelRunner))].sort().reverse();
+    const runners = [...new Set(data.runs.filter((run) => !isSglang(run)).map(modelRunner))].sort().reverse();
     runnerSelect.innerHTML = runners.map((runner) =>
       `<option value="${escapeHtml(runner)}">${escapeHtml(runner.toUpperCase())}</option>`
     ).join("");
@@ -1013,23 +1037,33 @@
       return runnerRuns().filter((run) => scenarioSelect.value === "all" || scenarioKey(run) === scenarioSelect.value);
     }
 
+    // The sglang comparison series is drawn on the E2E trend charts for the
+    // selected scenario regardless of the vllm-gr Model Runner filter, and is
+    // never part of the run history / selected-run details.
+    function sglangTrendRuns() {
+      return data.runs.filter((run) => isSglang(run)
+        && (scenarioSelect.value === "all" || scenarioKey(run) === scenarioSelect.value));
+    }
+
     function selectedRun(runs) {
       return runs.find((run) => run.run.id === selectedId) || runs[runs.length - 1] || null;
     }
 
     function refresh() {
       const runs = filteredRuns();
+      const sglangRuns = sglangTrendRuns();
+      const trendRuns = runs.concat(sglangRuns);
       const selected = selectedRun(runs);
       if (selected) selectedId = selected.run.id;
       const percentile = percentileSelect.value;
       const statLabel = percentile.toUpperCase();
       filterScenario.textContent = scenarioSelect.selectedOptions[0]?.textContent || "";
-      count.textContent = `${runs.length} run${runs.length === 1 ? "" : "s"} shown`;
+      count.textContent = `${runs.length} run${runs.length === 1 ? "" : "s"} shown${sglangRuns.length ? ` · ${sglangRuns.length} sglang` : ""}`;
       coreTrendsTitle.textContent = `${data.core_metrics.length} core metric trends · ${statLabel}`;
       diagnosticTrendsTitle.textContent = `${diagnosticMetrics.length} compute and diagnostic trends · ${statLabel}`;
       missHitTitle.textContent = `Prefill and Decode Miss/Hit breakdown · ${statLabel}`;
-      renderTrendGrid(coreTrendGrid, runs, percentile, data.core_metrics);
-      renderTrendGrid(diagnosticTrendGrid, runs, percentile, diagnosticMetrics);
+      renderTrendGrid(coreTrendGrid, trendRuns, percentile, data.core_metrics);
+      renderTrendGrid(diagnosticTrendGrid, trendRuns, percentile, diagnosticMetrics);
       renderMissHitBreakdown(missHitBreakdown, selected, percentile);
       renderLatest(latest, selected);
       renderDailyChange(dailyChange, selected);
