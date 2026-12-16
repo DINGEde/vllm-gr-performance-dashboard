@@ -205,6 +205,19 @@ def _numeric_distribution(dist: Any) -> dict[str, float]:
     }
 
 
+def raw_v2_date(path: Path, override: str | None) -> str:
+    # Git checkout resets mtimes. Rebuilding must not turn old failed probes
+    # into today's measurements or replace a repaired run with stale counters.
+    if not override:
+        for parent in path.parents:
+            if parent.parent.parent.name == "vllm-gr-npu-v2":
+                try:
+                    return date.fromisoformat(parent.name).isoformat()
+                except ValueError:
+                    break
+    return run_date_for(path, override)
+
+
 def collect_raw_v2_points(
     sources: list[Path], date_override: str | None
 ) -> list[dict[str, Any]]:
@@ -223,13 +236,18 @@ def collect_raw_v2_points(
             if result is None:
                 continue
             canonical = result.get("distributions", {})
-            diagnostic = (result.get("diagnostic") or {}).get("distributions", {})
+            probe = result.get("diagnostic") or {}
+            diagnostic = probe.get("distributions", {})
             graph = result.get("npu_beam_graph") or {}
             engine = result.get("engine_config") or {}
             points.append(
                 {
-                    "date": run_date_for(path, date_override),
+                    "date": raw_v2_date(path, date_override),
                     "scenario_key": raw_v2_scenario_key(result),
+                    "diagnostic_batches": probe.get("num_prompts"),
+                    "diagnostic_requested": result.get("diagnostic_batches_requested"),
+                    "diagnostic_unavailable": probe.get("unavailable"),
+                    "diagnostic_version": (probe.get("phase_definition") or {}).get("version"),
                     "model": model_short_name(result.get("model")),
                     "distributions": {
                         name: _numeric_distribution(canonical.get(name))
@@ -261,6 +279,10 @@ def collect_raw_v2_points(
                     "graph": {
                         key: graph[key]
                         for key in (
+                            "scope",
+                            "verified",
+                            "unavailable",
+                            "workers",
                             "captured_shapes",
                             "fallbacks",
                             "full_dispatches",

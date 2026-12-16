@@ -36,6 +36,32 @@ in the dashboard clone. Keep these smoke outputs separate from production.
 Check that the archived result contains the expected `source.git_sha`,
 `raw.v2` miss/hit samples, and the requested scenario.
 
+## Check Ascend V2 stage and graph telemetry
+
+The daily runner puts the mounted checkout first on `PYTHONPATH` and runs
+EngineCore in-process so the diagnostic hooks observe `AscendBeamExecution`.
+Check the worker class in `native_model_runner_classes` on the target host.
+
+For the four-prompt smoke run above, inspect the new raw JSON before
+publishing. Expect the following results.
+
+- `diagnostic.num_prompts` counts logical batch pairs and should be 2.
+  Both `diagnostic.miss` and `diagnostic.hit` should contain two positive
+  `prefill_ms` and `decode_ms` values. The diagnostic pass runs separately
+  from the official E2E calls. The hit label refers to the repeated call.
+- `npu_beam_graph.scope` should be `canonical` and `verified` should be
+  true. Each worker should show 16 full Decode dispatches, zero fallbacks
+  and no missing shapes. Four batches each make two calls, each with two
+  Decode stages. Warmup and diagnostics are outside the counter interval.
+- A missing counter or failed timing probe leaves the official E2E data
+  intact. Look for `unavailable` in `npu_beam_graph` or `diagnostic` and
+  check the runner warnings. An eager run skips the Decode graph check.
+  A verified Decode graph makes no claim about Prefill graph replay.
+
+Run `python -m pytest tests/test_run_offline_benchmark_npu.py tests/test_npu_v2_dashboard.py`
+in the dashboard checkout for the host-side regression tests. These use
+simulated events and RPC reports. Device timing still needs a real Ascend run.
+
 ## Adapt hardware labels and publish
 
 For hardware other than 910B1, update the archive and source paths in

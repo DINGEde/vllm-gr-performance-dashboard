@@ -125,11 +125,12 @@ if [ -z "$git_sha" ] || ! python3 "$script_dir/collect_npu_v2_changes.py" \
 fi
 dev_export=""
 [ -n "$NPU_DEVICE_ID" ] && dev_export="export ASCEND_RT_VISIBLE_DEVICES='$NPU_DEVICE_ID' && "
-env_export="export ASCEND_CUSTOM_OPP_PATH='$ASCEND_CUSTOM_OPP_PATH' && export NPU_FUSE_NORM_QUANT='$NPU_FUSE_NORM_QUANT' && "
+env_export="export VLLM_ENABLE_V1_MULTIPROCESSING=0 && export ASCEND_CUSTOM_OPP_PATH='$ASCEND_CUSTOM_OPP_PATH' && export NPU_FUSE_NORM_QUANT='$NPU_FUSE_NORM_QUANT' && "
 log "NPU device: ${NPU_DEVICE_ID:-<container default>}"
 
 # ---- 3. benchmark matrix inside the container; archive successes inline ----
 failed=()
+archived=()
 succeeded=0
 for spec in $SCENARIO_SPECS; do
   batch="${spec%%:*}"; rest="${spec#*:}"
@@ -140,8 +141,8 @@ for spec in $SCENARIO_SPECS; do
   log "=== scenario $spec -> $slug"
   mkdir -p "$PROJECT_DIR/$RESULTS_REL/$name"
   if timeout "$PER_SCENARIO_TIMEOUT" docker exec "$CONTAINER_NAME" bash -lc \
-    "${dev_export}${env_export}cd '$CONTAINER_WORKDIR' && python '$BENCH_SCRIPT_REL' --output '$RESULTS_REL/$name/vllm-gr-npu-v2.json' --model '$MODEL_PATH' --catalog '$CATALOG' --prompt '$PROMPT' --beam-width $beam --input-length $input --batch-size $batch --max-model-len $MAX_MODEL_LEN --generated-steps $GENERATED_STEPS --execution $EXECUTION --num-prompts $NUM_PROMPTS --warmup-requests $WARMUP_REQUESTS --diagnostic-prompts $DIAGNOSTIC_PROMPTS > '$RESULTS_REL/$name/benchmark.log' 2>&1"; then
-    log "ok: $slug"
+    "${dev_export}${env_export}cd '$CONTAINER_WORKDIR' && PYTHONPATH=\"\$PWD\${PYTHONPATH:+:\$PYTHONPATH}\" python '$BENCH_SCRIPT_REL' --output '$RESULTS_REL/$name/vllm-gr-npu-v2.json' --model '$MODEL_PATH' --catalog '$CATALOG' --prompt '$PROMPT' --beam-width $beam --input-length $input --batch-size $batch --max-model-len $MAX_MODEL_LEN --generated-steps $GENERATED_STEPS --execution $EXECUTION --num-prompts $NUM_PROMPTS --warmup-requests $WARMUP_REQUESTS --diagnostic-prompts $DIAGNOSTIC_PROMPTS > '$RESULTS_REL/$name/benchmark.log' 2>&1"; then
+    log "E2E complete: $slug"
     succeeded=$((succeeded + 1))
   else
     log "FAILED: $slug (see $PROJECT_DIR/$RESULTS_REL/$name/benchmark.log)"
@@ -154,40 +155,45 @@ for spec in $SCENARIO_SPECS; do
   mkdir -p "$archive_dir"
   cp "$PROJECT_DIR/$RESULTS_REL/$name/vllm-gr-npu-v2.json" "$archive_dir/vllm-gr-npu-v2.json" \
     || die "archive copy failed for $slug"
+  archived+=("$archive_dir/vllm-gr-npu-v2.json")
 done
 log "matrix done: $succeeded ok, ${#failed[@]} failed"
 
-# ---- 4b. enrich today's archived results with git provenance + merged PRs ----
-if [ -n "$source_change_file" ] && [ -f "$source_change_file" ]; then
-  python3 - "$git_sha" "$git_subject" "$git_branch" "$source_change_file" "$DASHBOARD_DIR/runs/vllm-gr-npu-v2/910B1/$run_date" <<'PY'
-import glob, json, sys
-_, git_sha, git_subject, git_branch, change_file, today_root = sys.argv
-change = json.load(open(change_file, encoding="utf-8"))
-files = sorted(glob.glob(today_root + "/**/vllm-gr-npu-v2.json", recursive=True))
-for path in files:
-    with open(path, encoding="utf-8") as fh:
-        data = json.load(fh)
-    data["source"] = {
-        "repository": "vllm-gr",
-        "branch": git_branch,
-        "git_sha": git_sha,
-        "git_subject": git_subject,
-        "change_since_previous": change,
-    }
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, ensure_ascii=False, indent=2)
-        fh.write("\n")
-print("enriched %d archived v2 result(s) with git metadata + merged PRs" % len(files))
+# ---- 4b. report missing measurements even if the E2E call succeeded ----
+# Never relabel another run's data on a partial retry.
+[ "$succeeded" -gt 0 ] || die "no scenarios completed"
+python3 - "$git_sha" "$git_subject" "$git_branch" "$source_change_file" "${archived[@]}" <<'PY' || die "archive validation failed"
+import json, sys
+from pathlib import Path
+
+_, git_sha, git_subject, git_branch, change_file, *paths = sys.argv
+change = json.loads(Path(change_file).read_text(encoding="utf-8")) if change_file else None
+for name in paths:
+    path = Path(name)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    diagnostic = data["diagnostic"]
+    graph = data["npu_beam_graph"]
+    print(path.parent.name, "diagnostic batches:", diagnostic["num_prompts"], "Decode graph:", graph)
+    if diagnostic.get("unavailable"):
+        print("WARNING: stage timing unavailable:", diagnostic["unavailable"])
+    if graph.get("scope") != "disabled" and not graph.get("verified"):
+        print("WARNING: Decode graph replay unverified for", path.parent.name)
+    if git_sha:
+        data["source"] = {
+            "repository": "vllm-gr",
+            "branch": git_branch,
+            "git_sha": git_sha,
+            "git_subject": git_subject,
+            "change_since_previous": change,
+        }
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 PY
-  log "enriched today's v2 archive with git metadata"
-else
-  log "WARN: no source-change file; archived v2 results keep no git metadata"
-fi
+[ -z "$source_change_file" ] || rm -f "$source_change_file"
 
 # ---- 5. build the v2 snapshot + page (host side; results + archive are mounts) ----
 log "building v2 snapshot and page"
 python3 "$DASHBOARD_DIR/scripts/build_npu_v2_dashboard.py" \
-  --source "$PROJECT_DIR/$RESULTS_REL" "$DASHBOARD_DIR/runs/vllm-gr-npu-v2/910B1" \
+  --source "$DASHBOARD_DIR/runs/vllm-gr-npu-v2/910B1" \
   --output "$DASHBOARD_DIR/docs" || die "snapshot build failed"
 
 python3 - "$DASHBOARD_DIR/docs/npu-vllm-gr-v2-data.json" <<'PY' || die "snapshot validation failed"

@@ -79,14 +79,34 @@
 
   // Measurement/phase changes break a series into a dashed segment (see the
   // "Solid line: same measurement version" note in the page).
-  function measurementVersion(run) {
-    return `${run.pipeline_version || "unversioned"}@${run.measurement_mode || "legacy"}`;
+  function measurementVersion(run, metric) {
+    const version = run.pipeline_version || "unversioned";
+    return metric.measurement === "diagnostic"
+      ? `${version}@${run.diagnostic_version || "legacy-events"}`
+      : version;
   }
 
   const CACHE_SERIES = [
     { state: "miss", label: "Cold / miss" },
     { state: "hit", label: "Warm / hit" },
   ];
+
+  function graphStatus(run) {
+    const graph = run.graph || {};
+    if (run.config?.execution === "eager" || graph.scope === "disabled") return "Decode graph disabled";
+    if (graph.unavailable) return "Decode graph · N/A";
+    if (graph.scope !== "canonical" || !graph.workers?.length) {
+      return graph.full_dispatches == null ? "Decode graph · N/A" : "Decode graph · unverified totals";
+    }
+    return graph.verified === true ? "Decode graph · verified" : "Decode graph · replay mismatch";
+  }
+
+  function stageStatus(run) {
+    if (run.diagnostic_requested === 0) return "Stage timing disabled";
+    if (run.diagnostic_unavailable || run.diagnostic_distributions?.prefill_ms_miss?.mean == null
+        || run.diagnostic_distributions?.decode_ms_miss?.mean == null) return "Stage timing · N/A";
+    return run.diagnostic_batches == null ? "Stage timing available" : `Stage timing · ${run.diagnostic_batches} batch pairs`;
+  }
 
   // ------------------------------------------------------------ latest -----
   function renderLatest(root, run) {
@@ -96,7 +116,6 @@
     }
     const scenario = run.scenario || {};
     const config = run.config || {};
-    const graph = run.graph || {};
     const e2eMiss = cachedDistributions(run, "canonical", "e2e_ms_miss");
     const e2eHit = cachedDistributions(run, "canonical", "e2e_ms_hit");
     const prefill = cachedDistributions(run, "diagnostic", "prefill_ms_miss");
@@ -112,9 +131,10 @@
       `<span>batch ${escapeHtml(scenario.batch_size ?? "?")}</span>`,
       `<span>beam ${escapeHtml(scenario.beam_width ?? "?")}</span>`,
       `<span>input ${escapeHtml(scenario.input_len ?? "?")} tokens</span>`,
-      `<span>${escapeHtml(config.execution || "graph")} execution</span>`,
+      `<span>${escapeHtml(config.execution || "unknown")} requested</span>`,
       `<span>constraint ${escapeHtml(config.constraint_table_backend || "npu")}</span>`,
-      `<span>${escapeHtml(graph.fallbacks == null ? "beam graph" : graph.fallbacks === 0 ? "beam graph · 0 fallbacks" : `beam graph · ${graph.fallbacks} fallback(s)`)}</span>`,
+      `<span>${escapeHtml(graphStatus(run))}</span>`,
+      `<span>${escapeHtml(stageStatus(run))}</span>`,
       `<span>${escapeHtml(run.completed ?? 0)} passed / ${escapeHtml(run.failed ?? 0)} failed</span>`,
     ].join("");
     root.innerHTML = `
@@ -139,7 +159,7 @@
     const graph = run.graph || {};
     const rows = [
       ["Device", "Ascend 910B1 NPU"],
-      ["Execution", config.execution],
+      ["Requested execution", config.execution],
       ["Constraint table backend", config.constraint_table_backend],
       ["Pipeline version", run.pipeline_version],
       ["Measurement mode", run.measurement_mode],
@@ -157,10 +177,19 @@
       ["Measured / warmup", `${run.num_prompts} / ${run.warmup_requests}`],
       ["Completed / failed", `${run.completed} / ${run.failed}`],
       ["Aggregate output tokens", run.aggregate_output_tokens],
-      ["Wall duration", run.duration_seconds != null ? `${fmt(run.duration_seconds)} s` : null],
-      ["Beam decode graph", graph.fallbacks == null ? null : `fallbacks ${graph.fallbacks} · max width ${graph.beam_max_width}`],
-      ["Captured shapes", (graph.captured_shapes || []).map((shape) => `${shape[0]}x${shape[1]}`).join(", ") || "N/A"],
-      ["Full dispatches", graph.full_dispatches],
+      ["Cumulative miss time", run.duration_seconds != null ? `${fmt(run.duration_seconds)} s` : null],
+      ["Stage timing", stageStatus(run)],
+      ["Stage timing details", run.diagnostic_unavailable || run.diagnostic_version],
+      ["Beam decode graph", graphStatus(run)],
+      ["Graph counters unavailable", graph.unavailable],
+      ["Captured shapes · worker 0", (graph.captured_shapes || []).map((shape) => `${shape[0]}x${shape[1]}`).join(", ") || "N/A"],
+      ...(graph.workers || []).map((worker, rank) => [
+        `Measured Decode · worker ${rank}`,
+        `${worker.full_dispatches}/${worker.expected} replays · ${worker.fallbacks} fallbacks` +
+          (worker.missing_shapes?.length ? ` · missing ${worker.missing_shapes.map((s) => s.join("x")).join(", ")}` : ""),
+      ]),
+      ["Legacy full dispatches", graph.scope ? null : graph.full_dispatches],
+      ["Legacy fallbacks", graph.scope ? null : graph.fallbacks],
       ["Started / finished", config.started_at && config.finished_at ? `${config.started_at} → ${config.finished_at}` : null],
       ["Result file", run.source],
     ].filter(([, value]) => value !== undefined && value !== null && value !== "");
@@ -175,7 +204,7 @@
     ["Decode device span", "decode_ms_miss", "decode_ms_hit", "stage"],
     ["Decode NPU compute", "decode_gpu_compute_ms_miss", "decode_gpu_compute_ms_hit", "npu-compute"],
     ["Decode device wait", "decode_device_idle_ms_miss", "decode_device_idle_ms_hit", "npu-wait"],
-    ["Prefill output consumed", "prefill_output_consumed_ms_miss", "prefill_output_consumed_ms_hit", "diagnostic"],
+    ["Prefill sample return", "prefill_output_consumed_ms_miss", "prefill_output_consumed_ms_hit", "diagnostic"],
     ["Host overhead", "host_overhead_ms_miss", "host_overhead_ms_hit", "diagnostic"],
   ];
 
@@ -251,7 +280,7 @@
     const plotW = width - left - right;
     const plotH = height - top - bottom;
     const domain = yDomain(allValues);
-    const dates = [...new Set(seriesPoints.flatMap((entry) => entry.points.map((point) => point.run.date)))].sort();
+    const dates = [...new Set(runs.map((run) => run.date))].sort();
     const dateIndex = new Map(dates.map((value, index) => [value, index]));
     const x = (date) => {
       const index = dateIndex.get(date) || 0;
@@ -279,14 +308,15 @@
       points.sort((a, b) => a.run.date.localeCompare(b.run.date));
       return points.slice(1).map((point, index) => {
         const previous = points[index];
-        const changed = measurementVersion(previous.run) !== measurementVersion(point.run);
+        if (dateIndex.get(point.run.date) !== dateIndex.get(previous.run.date) + 1) return "";
+        const changed = measurementVersion(previous.run, metric) !== measurementVersion(point.run, metric);
         return `<line x1="${x(previous.run.date)}" y1="${y(previous.value)}" x2="${x(point.run.date)}" y2="${y(point.value)}" class="vgr-trend-line is-series-${seriesIndex}"${changed ? ' stroke-dasharray="6 5"' : ""}><title>${changed ? "Measurement version changed within this series" : series.label}</title></line>`;
       }).join("");
     }).join("");
     const marks = seriesPoints.map(({ series, points, seriesIndex }) => points.map((point) => {
       const xx = x(point.run.date);
       const yy = y(point.value);
-      const title = `${point.run.date} · ${series.label} · ${fmt(point.value)} ${metric.unit} · ${measurementVersion(point.run)} · ${point.run.source || ""}`;
+      const title = `${point.run.date} · ${series.label} · ${fmt(point.value)} ${metric.unit} · ${measurementVersion(point.run, metric)} · ${point.run.source || ""}`;
       const marker = seriesIndex === 0
         ? `<circle cx="${xx}" cy="${yy}" r="6"><title>${escapeHtml(title)}</title></circle>`
         : `<rect x="${xx - 5.5}" y="${yy - 5.5}" width="11" height="11" transform="rotate(45 ${xx} ${yy})"><title>${escapeHtml(title)}</title></rect>`;
@@ -320,9 +350,9 @@
     ["decode_gpu_compute_ms_miss", "Decode NPU compute", "npu-compute"],
     ["prefill_device_idle_ms_miss", "Prefill device wait", "npu-wait"],
     ["decode_device_idle_ms_miss", "Decode device wait", "npu-wait"],
-    ["prefill_output_consumed_ms_miss", "Prefill output consumed", "diagnostic"],
+    ["prefill_output_consumed_ms_miss", "Prefill sample return", "diagnostic"],
     ["prefill_dispatch_ms_miss", "Prefill dispatch wait", "diagnostic"],
-    ["prefill_cpu_lead_ms_miss", "Prefill / Decode CPU lead", "diagnostic"],
+    ["prefill_cpu_lead_ms_miss", "Estimated CPU lead", "diagnostic"],
     ["host_overhead_ms_miss", "Host overhead", "diagnostic"],
   ];
 
@@ -397,13 +427,13 @@
   const STAGE_ANCHOR_TEXT = {
     e2e_ms: [
       "request_started, the instrumented beam_search_v1 call start",
-      "request_finished, the return after the NPU-complete fence",
-      "host wall over the whole request: frontend dispatch, Prefill, Decode and terminal collection; the outer monotonic clock with a final torch.npu.synchronize()",
+      "request_finished, end of the diagnostic call (Ascend V2 includes a final fence)",
+      "instrumented call wall time including frontend dispatch, Prefill, Decode and terminal collection",
     ],
     prefill_dispatch_ms: [
       "beam_started, after the post-synchronize submit anchor",
       "prefill_worker_started, entry to the PREFILL execute",
-      "host wall from submit through PREFILL NPUEagerBeamStageRunner.execute entry; a subset of host_overhead",
+      "host wall from submit to Prefill execution entry",
     ],
     prefill_cpu_lead_ms: [
       "first_decode_started, the first DECODE execute entry on the host clock",
@@ -412,23 +442,23 @@
     ],
     prefill_output_consumed_ms: [
       "beam_started",
-      "prefill_output_consumed, output-producing PREFILL sample completion",
+      "host return from PREFILL sample",
       "submit boundary through the output-producing Prefill sample; the NPU runner has no separate async output queue, so this marks the Prefill sample boundary",
     ],
     prefill_ms: [
       "prefill_stage_start_event",
       "prefill_end_event, after the output-producing PREFILL sample",
-      "entry to the PREFILL NPUEagerBeamStageRunner.execute → sample completion; excludes frontend dispatch",
+      "entry to the PREFILL execute → sample completion; excludes frontend dispatch",
     ],
     prefill_gpu_compute_ms: [
       "prefill_model_start_event + prefill_sample_pair[0]",
       "prefill_execute_end_event + prefill_sample_pair[1]",
-      "execute (model forward + compute_logits) + output-producing sample window; excludes dispatch and the execute-to-sample gap",
+      "execute and sample windows, including preparation and launch gaps within those windows",
     ],
     prefill_device_idle_ms: [
       "residual prefill_ms − prefill_gpu_compute_ms",
       "same, not an independent event",
-      "CPU launch bubbles and queue waits inside the Prefill device span",
+      "unattributed time inside the Prefill span",
     ],
     decode_ms: [
       "decode_start_event, recorded at the first DECODE execute entry",
@@ -443,7 +473,7 @@
     decode_device_idle_ms: [
       "residual decode_ms − decode_gpu_compute_ms",
       "same, not an independent event",
-      "CPU prepare and inter-stage queue gaps inside the Decode device span",
+      "unattributed time inside the Decode span",
     ],
     host_overhead_ms: [
       "e2e − prefill − decode",
@@ -493,10 +523,10 @@
     host_overhead_tail: "tail ≈wrap-up",
   };
   const STAGE_NOTES = {
-    bandA: "Each row is additive: prefill NPU compute + prefill device idle + decode NPU compute + decode device idle + host overhead closes to e2e_ms. Hit mean and miss mean are the two per-cache-state distributions. The pale segments are the part of the same device span where the NPU is not running a measured kernel.",
-    sharedAxis: "Both lanes share one horizontal axis: device-time offset from the PREFILL execute entry (0), the instant prefill_stage_start_event is recorded. Span start and end are directly comparable: the two device spans are contiguous on a single FIFO compute stream, prefill_dispatch ends at 0 by construction, and prefill_cpu_lead ends at prefill exactly. Miss and hit share one px/ms, so equal bar length means equal duration.",
-    deviceIdle: "*_device_idle is measured with torch.npu.Event on the device clock, so it can only live on the device lane; but that stretch of NPU inactivity is caused by the CPU, which has not finished feeding kernels. Read a pale device segment against the host bar that spans it: prefill_cpu_lead or prefill_output_consumed.",
-    projected: "Semi-transparent bars are projections, not measurements: host_overhead is a head plus a tail, and splitting it needs the offset of beam_started from request_started, the cost of entering submit_once, which is never instrumented. The measured dispatch span is substituted for the head and the remainder becomes the tail, so when host_overhead <= prefill_dispatch the two drawn pieces no longer sum to host_overhead, hence the ≈. Start and end anchors for every bar are in the anchor table below.",
+    bandA: "The colored segments are event windows and residuals. The rows use the mean of a separate instrumented run.",
+    sharedAxis: "The two device spans are shown consecutively for comparison. Gaps between spans fall into the wall-time residual. Host positions are estimates.",
+    deviceIdle: "Pale segments represent time outside the recorded execution and sampling windows. They cannot establish NPU inactivity or its cause.",
+    projected: "Semi-transparent bars approximate the split of the host residual using the dispatch duration. CPU lead assumes the host and device start together.",
   };
   const STAGE_GEOM = {
     width: 1040, labelW: 150, right: 26,
@@ -725,7 +755,7 @@
           <tbody>${rows}</tbody>
         </table>
       </div>
-      <p class="vgr-breakdown-note">Means over the diagnostic sample. Each row is additive: prefill NPU compute + prefill device idle + decode NPU compute + decode device idle + host overhead closes to e2e_ms. Device spans are a hardware-unvalidated first draft of torch.npu.Event timing.</p>
+      <p class="vgr-breakdown-note">Means over the diagnostic sample. The two device spans and the wall-time residual sum to diagnostic E2E. Event windows have not been calibrated against a device profile.</p>
     `;
   }
 

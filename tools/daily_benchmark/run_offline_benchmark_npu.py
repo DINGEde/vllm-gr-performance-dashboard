@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import statistics
 import time
@@ -35,18 +36,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from unittest import mock
-
-import torch
-
-# Register torch.npu on Ascend; harmless (ImportError swallowed) elsewhere.
-try:  # pragma: no cover - exercised only on Ascend hosts
-    import torch_npu  # noqa: F401
-except ImportError:
-    pass
-
-# Align with the GPU benchmark: run the V1 engine single-process (driver +
-# EngineCore in one process) to avoid the ZMQ/TCP IPC round-trip per request.
-os.environ.setdefault("VLLM_ENABLE_V1_MULTIPROCESSING", "0")
 
 # Mirrors vllm_gr.config.MAX_CANDIDATE_WIDTH / CONSTRAINT_TABLE_MAX_DECODE_STEPS.
 MAX_CANDIDATE_WIDTH = 256
@@ -182,6 +171,7 @@ def build_beam_schedule(
 
 def runner_identity(worker: Any) -> dict[str, Any]:
     """Read the actual worker class and device before timing; never infer from env."""
+    worker = getattr(worker, "worker", worker)
     cls = type(worker.model_runner)
     return {
         "runner": f"{cls.__module__}.{cls.__name__}",
@@ -359,6 +349,13 @@ def build_engine_kwargs(
     return kwargs
 
 
+def _get_npu() -> Any:
+    import torch
+    import torch_npu  # noqa: F401 - registers torch.npu on Ascend
+
+    return torch.npu
+
+
 def _run_beam_call(llm: Any, prompts: list[dict[str, Any]], params: Any) -> list[Any]:
     """Submit one logical beam batch through ``beam_search_v1``.
 
@@ -381,9 +378,10 @@ def measure_request_canonical(
     the whole batch, so ``e2e_ms`` is the wall time of the batched call and the
     throughput numerators below sum over every request in the batch.
     """
+    npu = _get_npu()
     started = time.perf_counter_ns()
     outputs = _run_beam_call(llm, prompts, params)
-    torch.npu.synchronize()
+    npu.synchronize()
     finished = time.perf_counter_ns()
     if len(outputs) != len(prompts):
         raise RuntimeError(
@@ -410,6 +408,8 @@ def _npu_event_sanity() -> None:
     if os.environ.get("NPU_STAGE_DEBUG") != "1":
         return
     try:
+        import torch
+
         print(
             "[npustage-debug] device_count=%d current_device=%d"
             % (torch.npu.device_count(), torch.npu.current_device()),
@@ -570,35 +570,33 @@ def measure_request_diagnostic(
     runner instead of the GPU's graph/forward dispatch:
 
     ``prefill_ms``
-        entry to the PREFILL ``NPUEagerBeamStageRunner.execute`` through the
+        entry to the PREFILL ``AscendBeamExecution.execute`` through the
         output-producing PREFILL ``sample`` completion.
     ``decode_ms``
         entry to the first DECODE ``execute`` through the last Decode ``sample``
         completion.
 
-    Device compute is single-stream FIFO, so the two intervals cannot overlap
-    and their sum is an additive device decomposition. The first Decode start
-    event is stream-ordered behind the Prefill kernels, so it fires at Prefill
-    completion and the Decode interval excludes Prefill by construction. What
-    remains of ``e2e_ms`` is host overhead: frontend dispatch, EngineCore
-    queueing, and terminal collection.
+    Events must all land on one compute stream. Transfer and host work
+    outside the two spans contribute to the diagnostic wall-time residual.
 
-    The NPU compute clusters bracket the model forward inside ``execute`` (the
-    NPU runner has no separate graph replay or ``_forward`` to hook) plus the
-    ``sample`` window; the residual device-wait is the execute-return-to-sample
-    gap plus any inter-stage bubbles.
+    The V2 execution windows include stage preparation, model forward or graph
+    replay, and logits work, followed by the sample window. The residual is an
+    indicative gap, not an independently calibrated device-idle measurement.
 
     This is a hardware-unvalidated first draft: the event placement assumes the
     same FIFO compute-stream ordering the GPU path relies on, but it has not been
     calibrated on Ascend 910B1. Treat the split as indicative.
     """
     from vllm_gr.entrypoints.beam_search.client import BeamSearchClient
-    from vllm_gr.v1.worker.npu.npu_beam_stage_runner import NPUEagerBeamStageRunner
+    from vllm_gr.v1.worker.npu.v2.beam_runner import AscendBeamExecution
 
+    npu = _get_npu()
+    decode_steps = int(params.max_tokens) - 3  # BEGIN, first SID, END
+    has_decode = decode_steps > 0
     original_submit = BeamSearchClient.submit_once
     original_wait = BeamSearchClient.wait_final
-    original_execute = NPUEagerBeamStageRunner.execute
-    original_sample = NPUEagerBeamStageRunner.sample
+    original_execute = AscendBeamExecution.execute
+    original_sample = AscendBeamExecution.sample
 
     beam_started: int | None = None
     beam_finished: int | None = None
@@ -618,22 +616,20 @@ def measure_request_diagnostic(
     def record_timing_event(runner: Any | None = None) -> Any:
         """Return a one-shot timing event recorded on the engine compute stream."""
         if runner is not None:
-            device = getattr(runner.worker, "device", None)
-            stream = torch.npu.current_stream(device) if device is not None else torch.npu.current_stream()
+            device = getattr(runner.runner, "device", None)
+            stream = npu.current_stream(device) if device is not None else npu.current_stream()
         else:
-            stream = torch.npu.current_stream()
+            stream = npu.current_stream()
         observed_streams.add(stream)
-        event = torch.npu.Event(enable_timing=True)
+        event = npu.Event(enable_timing=True)
         event.record(stream)
         return event
 
     def timed_submit(self: Any, *a: Any, **k: Any) -> Any:
         nonlocal beam_started
         if beam_started is None:
-            # Drain device work left by the previous request so the host anchor
-            # and the Prefill dispatch gap both start from an idle engine. Only
-            # the post-canonical diagnostic path synchronizes here.
-            torch.npu.synchronize()
+            # The device was drained before request_started, outside this
+            # diagnostic measurement's wall-clock interval.
             beam_started = time.perf_counter_ns()
         return original_submit(self, *a, **k)
 
@@ -643,32 +639,28 @@ def measure_request_diagnostic(
         beam_finished = time.perf_counter_ns()
         return result
 
-    def timed_execute(self: Any, scheduler_output: Any, original: Any, *a: Any, **k: Any) -> Any:
+    def timed_execute(self: Any, scheduler_output: Any, *a: Any, **k: Any) -> Any:
         nonlocal first_decode_started, decode_start_event
         nonlocal prefill_worker_started, prefill_stage_start_event
         nonlocal prefill_model_start_event, prefill_execute_end_event
         stages = getattr(scheduler_output, "gr_stage_metadata", {}) or {}
-        kinds = {
-            getattr(getattr(stage, "kind", None), "value", None)
-            for stage in stages.values()
-        }
+        kinds = {getattr(getattr(stage, "kind", None), "value", None) for stage in stages.values()}
         decode_forward_start: Any | None = None
         if "prefill" in kinds and prefill_worker_started is None:
             prefill_worker_started = time.perf_counter_ns()
             prefill_stage_start_event = record_timing_event(self)
-            # The NPU runner's execute IS the model forward (it calls the
-            # intercepted ``original`` directly), so the model-forward window
-            # starts at the same boundary as the stage span.
-            prefill_model_start_event = record_timing_event(self)
+            # The V2 Beam owner includes input preparation, forward/replay and
+            # logits work in execute. Events bracket that complete stage window.
+            prefill_model_start_event = prefill_stage_start_event
         if first_decode_started is None and "decode" in kinds:
-            # Recorded before this dispatch's CPU preparation, so the event is
-            # stream-ordered behind the Prefill kernels and fires at Prefill
-            # completion rather than at this host instant.
+            # The stream orders this event after Prefill. A dispatch gap
+            # between the two device spans remains outside both spans.
             first_decode_started = time.perf_counter_ns()
             decode_start_event = record_timing_event(self)
-        if "decode" in kinds:
+            decode_forward_start = decode_start_event
+        elif "decode" in kinds:
             decode_forward_start = record_timing_event(self)
-        result = original_execute(self, scheduler_output, original, *a, **k)
+        result = original_execute(self, scheduler_output, *a, **k)
         if "prefill" in kinds:
             prefill_execute_end_event = record_timing_event(self)
         if decode_forward_start is not None:
@@ -678,8 +670,9 @@ def measure_request_diagnostic(
     def timed_sample(self: Any, *a: Any, **k: Any) -> Any:
         nonlocal prefill_end_event, decode_end_event, prefill_sample_pair
         nonlocal prefill_output_consumed
-        plan = getattr(self, "pending_plan", None)
-        kind = getattr(getattr(plan, "execution", None), "kind", None)
+        pending = self.pending
+        metadata = pending[0] if pending is not None else None
+        kind = getattr(getattr(metadata, "kind", None), "value", None)
         sample_start = record_timing_event(self) if kind in ("prefill", "decode") else None
         output = original_sample(self, *a, **k)
         if sample_start is None:
@@ -696,21 +689,23 @@ def measure_request_diagnostic(
             decode_compute_pairs.append((sample_start, decode_end_event))
         return output
 
+    npu.synchronize()
     request_started = time.perf_counter_ns()
     with (
         mock.patch.object(BeamSearchClient, "submit_once", timed_submit),
         mock.patch.object(BeamSearchClient, "wait_final", timed_wait),
-        mock.patch.object(NPUEagerBeamStageRunner, "execute", timed_execute),
-        mock.patch.object(NPUEagerBeamStageRunner, "sample", timed_sample),
+        mock.patch.object(AscendBeamExecution, "execute", timed_execute),
+        mock.patch.object(AscendBeamExecution, "sample", timed_sample),
     ):
         outputs = _run_beam_call(llm, prompts, params)
+        npu.synchronize()
     request_finished = time.perf_counter_ns()
 
     if beam_started is None:
         raise RuntimeError("beam_search_v1 submit boundary was not observed")
     if beam_finished is None:
         raise RuntimeError("beam_search_v1 terminal result boundary was not observed")
-    if first_decode_started is None or decode_start_event is None:
+    if has_decode and (first_decode_started is None or decode_start_event is None):
         raise RuntimeError("beam_search_v1 first Decode boundary was not observed")
     if (
         prefill_stage_start_event is None
@@ -721,16 +716,22 @@ def measure_request_diagnostic(
         or prefill_worker_started is None
     ):
         raise RuntimeError("beam_search_v1 Prefill NPU boundaries were not observed")
-    if decode_end_event is None:
+    if has_decode and decode_end_event is None:
         raise RuntimeError("beam_search_v1 terminal Decode NPU boundary was not observed")
+    if len(decode_compute_pairs) != 2 * decode_steps:
+        raise RuntimeError(
+            f"expected execute and sample windows for {decode_steps} Decode steps, "
+            f"observed {len(decode_compute_pairs)} windows"
+        )
     if prefill_output_consumed is None:
         raise RuntimeError("beam_search_v1 output-producing Prefill completion was not observed")
-    if not beam_started <= first_decode_started <= beam_finished:
+    if (
+        first_decode_started is not None
+        and not beam_started <= first_decode_started <= beam_finished
+    ):
         raise RuntimeError("beam_search_v1 Decode timestamps are not monotonic")
     if len(outputs) != len(prompts):
-        raise RuntimeError(
-            f"expected {len(prompts)} offline output(s), received {len(outputs)}"
-        )
+        raise RuntimeError(f"expected {len(prompts)} offline output(s), received {len(outputs)}")
     if len(observed_streams) != 1:
         raise RuntimeError(
             "beam_search_v1 phase events landed on multiple NPU streams; "
@@ -738,8 +739,9 @@ def measure_request_diagnostic(
         )
 
     prefill_end_event.synchronize()
-    decode_end_event.synchronize()
-    if os.environ.get("NPU_STAGE_DEBUG") == "1":
+    if decode_end_event is not None:
+        decode_end_event.synchronize()
+    if has_decode and os.environ.get("NPU_STAGE_DEBUG") == "1":
         _dump_stage_debug(
             beam_started=beam_started,
             beam_finished=beam_finished,
@@ -768,7 +770,11 @@ def measure_request_diagnostic(
             "the pending gate or an event placement changed"
         )
     prefill_ms = float(prefill_stage_start_event.elapsed_time(prefill_end_event))
-    decode_ms = float(decode_start_event.elapsed_time(decode_end_event))
+    decode_ms = (
+        float(decode_start_event.elapsed_time(decode_end_event))
+        if decode_start_event is not None and decode_end_event is not None
+        else 0.0
+    )
     prefill_gpu_compute_ms = float(
         prefill_model_start_event.elapsed_time(prefill_execute_end_event)
         + prefill_sample_pair[0].elapsed_time(prefill_sample_pair[1])
@@ -776,6 +782,10 @@ def measure_request_diagnostic(
     decode_gpu_compute_ms = float(
         sum(start.elapsed_time(end) for start, end in decode_compute_pairs)
     )
+    if not all(math.isfinite(ms) and ms >= 0 for ms in (
+        prefill_ms, decode_ms, prefill_gpu_compute_ms, decode_gpu_compute_ms
+    )):
+        raise RuntimeError("invalid NPU event duration")
     if prefill_gpu_compute_ms > prefill_ms + 1e-3 or decode_gpu_compute_ms > decode_ms + 1e-3:
         raise RuntimeError(
             "beam_search_v1 stage NPU compute exceeds its device span: "
@@ -791,8 +801,7 @@ def measure_request_diagnostic(
             "beam_search_v1 device phases exceed the end-to-end wall time: "
             f"prefill={prefill_ms:.3f}ms decode={decode_ms:.3f}ms e2e={e2e_ms:.3f}ms"
         )
-    # Map the Prefill device completion onto the host clock so the CPU look-ahead
-    # depth shares a time base with first_decode_started.
+    # A host-side estimate only. Stream enqueue and execution can differ.
     prefill_gpu_ready = prefill_worker_started + round(prefill_ms * 1_000_000.0)
     return {
         "e2e_ms": e2e_ms,
@@ -803,7 +812,11 @@ def measure_request_diagnostic(
         "prefill_device_idle_ms": prefill_device_idle_ms,
         "decode_device_idle_ms": decode_device_idle_ms,
         "prefill_dispatch_ms": (prefill_worker_started - beam_started) / 1_000_000.0,
-        "prefill_cpu_lead_ms": max(0, prefill_gpu_ready - first_decode_started) / 1_000_000.0,
+        "prefill_cpu_lead_ms": (
+            max(0, prefill_gpu_ready - first_decode_started) / 1_000_000.0
+            if first_decode_started is not None
+            else 0.0
+        ),
         "host_overhead_ms": host_overhead_ms,
         "prefill_output_consumed_ms": (
             prefill_output_consumed - beam_started
@@ -812,6 +825,76 @@ def measure_request_diagnostic(
         "aggregate_output_tokens": sum(
             len(output.sequences) * int(params.max_tokens) for output in outputs
         ),
+    }
+
+
+def read_decode_graph(llm: Any) -> list[dict[str, Any]]:
+    """Snapshot worker counters without importing private model-runner helpers."""
+    try:
+        reports = llm.collective_rpc("get_gr_beam_graph_runtime_stats")
+        if not isinstance(reports, (list, tuple)) or not reports:
+            raise ValueError("missing graph worker reports")
+        snapshots = []
+        for rank, report in enumerate(reports):
+            for key in ("full_dispatches", "fallbacks"):
+                if type(report.get(key)) is not int or report[key] < 0:
+                    raise ValueError(f"worker {rank} has no valid {key} counter")
+            # Some runtime versions also return tuple-keyed Prefill maps.
+            # Retain only the serializable Beam Decode evidence we use.
+            shapes = [list(shape) for shape in report.get("captured_shapes", [])]
+            if any(len(shape) != 2 or any(type(v) is not int for v in shape) for shape in shapes):
+                raise ValueError(f"worker {rank} has invalid captured shapes")
+            snapshots.append({
+                "full_dispatches": report["full_dispatches"],
+                "fallbacks": report["fallbacks"],
+                "captured_shapes": shapes,
+            })
+        return snapshots
+    except Exception as exc:
+        return [{"unavailable": f"{type(exc).__name__}: {exc}"}]
+
+
+def measured_decode_graph(
+    before: list[dict[str, Any]],
+    after: list[dict[str, Any]],
+    batch_size: int,
+    widths: list[int],
+    measured_calls: int,
+) -> dict[str, Any]:
+    """Report measured replay deltas per worker, keeping E2E on telemetry failures."""
+    required = {(batch_size, width) for width in widths[:-1]}
+    expected = measured_calls * (len(widths) - 1)
+    workers = []
+    for reports in (before, after):
+        for report in reports:
+            if "unavailable" in report:
+                return {"unavailable": report["unavailable"]}
+    if not before or len(before) != len(after):
+        return {"unavailable": "missing or mismatched graph worker reports"}
+    for rank, (start, end) in enumerate(zip(before, after)):
+        replays = end["full_dispatches"] - start["full_dispatches"]
+        fallbacks = end["fallbacks"] - start["fallbacks"]
+        if min(replays, fallbacks) < 0:
+            return {"unavailable": f"worker {rank} graph counters reset during measurement"}
+        captured = end["captured_shapes"]
+        missing = [list(shape) for shape in sorted(required) if list(shape) not in captured]
+        workers.append({
+            "full_dispatches": replays,
+            "expected": expected,
+            "fallbacks": fallbacks,
+            "missing_shapes": missing,
+            "verified": replays == expected and fallbacks == 0 and not missing,
+        })
+    return {
+        "scope": "canonical",
+        "verified": all(worker["verified"] for worker in workers),
+        "workers": workers,
+        # Keep the existing first-worker fields for older snapshot consumers.
+        "captured_shapes": after[0]["captured_shapes"],
+        "beam_graph_batch_size": batch_size,
+        "beam_max_width": max(widths),
+        "full_dispatches": workers[0]["full_dispatches"],
+        "fallbacks": workers[0]["fallbacks"],
     }
 
 
@@ -859,6 +942,11 @@ def main() -> int:
     parser.add_argument("--max-model-len", type=int, default=16384)
     args = parser.parse_args()
 
+    # Driver-side stage hooks must share a process with EngineCore.
+    os.environ.setdefault("VLLM_ENABLE_V1_MULTIPROCESSING", "0")
+    if args.diagnostic_prompts > 0 and os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] != "0":
+        parser.error("stage timing requires VLLM_ENABLE_V1_MULTIPROCESSING=0")
+    _get_npu()
     _npu_event_sanity()
 
     if args.batch_size > 1 and args.num_prompts % args.batch_size:
@@ -969,11 +1057,26 @@ def main() -> int:
 
         miss_samples: list[dict[str, Any]] = []
         hit_samples: list[dict[str, Any]] = []
+        track_graph = args.execution == "graph" and generated_steps > 1
+        graph_before = read_decode_graph(llm) if track_graph else []
         for index, group in enumerate(groups, start=1):
             if not llm.reset_prefix_cache():
                 raise RuntimeError(f"prefix cache reset failed before measured batch {index}")
             miss_samples.append(measure_request_canonical(llm, group, params))
             hit_samples.append(measure_request_canonical(llm, group, params))
+
+        # Snapshot after both canonical calls per batch and before all diagnostics.
+        graph_execution = read_decode_graph(llm) if track_graph else []
+        npu_beam_graph = (
+            measured_decode_graph(
+                graph_before, graph_execution, args.batch_size,
+                schedule["dynamic_beam_widths"] or [args.beam_width] * generated_steps,
+                measured_calls=len(miss_samples) + len(hit_samples),
+            )
+            if track_graph else {"scope": "disabled"}
+        )
+        if track_graph and not npu_beam_graph.get("verified"):
+            print(f"WARNING: Decode graph replay unverified: {npu_beam_graph}", flush=True)
 
         # Stage timing deliberately runs after every canonical sample so its
         # monkeypatches cannot inflate the official daily E2E trend.
@@ -982,9 +1085,9 @@ def main() -> int:
         diagnostic_hit_samples: list[dict[str, Any]] = []
         diagnostic_error: str | None = None
         for index, group in enumerate(groups[:diagnostic_count], start=1):
-            if not llm.reset_prefix_cache():
-                raise RuntimeError(f"prefix cache reset failed before diagnostic batch {index}")
             try:
+                if not llm.reset_prefix_cache():
+                    raise RuntimeError(f"prefix cache reset failed before diagnostic batch {index}")
                 diagnostic_miss_samples.append(measure_request_diagnostic(llm, group, params))
                 diagnostic_hit_samples.append(measure_request_diagnostic(llm, group, params))
             except Exception as exc:  # noqa: BLE001 - stage timing is best-effort
@@ -1001,14 +1104,6 @@ def main() -> int:
                 )
                 break
 
-        graph_execution = None
-        try:
-            from vllm_gr.v1.worker.model_runner_common import get_beam_graph_runtime_stats
-
-            graph_execution = llm.collective_rpc("get_gr_beam_graph_runtime_stats")
-        except Exception as exc:
-            graph_execution = [{"unavailable": f"{type(exc).__name__}: {exc}"}]
-
     finished_at = datetime.now(timezone.utc)
     fields = (
         "e2e_ms",
@@ -1023,7 +1118,6 @@ def main() -> int:
         "prefill_cpu_lead_ms",
         "host_overhead_ms",
     )
-    npu_beam_graph = (graph_execution or [{}])[0] if isinstance(graph_execution, list) else {}
 
     raw = {
         "schema_version": "vllm-gr.offline.raw.v2",
@@ -1032,6 +1126,8 @@ def main() -> int:
         "beam_api": "beam_search_v1",
         "beam_execution_mode": "v1",
         "pipeline_version": "beam-search-v1-npu-async-final-output",
+        "native_model_runner_classes": runner_classes,
+        "diagnostic_batches_requested": diagnostic_count,
         "measurement_mode": (
             "canonical-with-posthoc-diagnostic"
             if diagnostic_count and diagnostic_error is None
@@ -1042,7 +1138,7 @@ def main() -> int:
             "diagnostic": (
                 (
                     "post-canonical one-shot torch.npu.Event pairs bracketing the Prefill and "
-                    "Decode NPUEagerBeamStageRunner stages on the engine compute stream; "
+                    "Decode AscendBeamExecution stages on the engine compute stream; "
                     "hardware-unvalidated first draft modeled on the GPU CUDA-event code"
                 )
                 if diagnostic_count and diagnostic_error is None
@@ -1095,8 +1191,7 @@ def main() -> int:
         "output_lens": [int(sample["aggregate_output_tokens"]) for sample in miss_samples],
         "duration_seconds": sum(float(sample["e2e_ms"]) for sample in miss_samples) / 1000.0,
         "pair_duration_seconds": sum(
-            float(miss["e2e_ms"]) + float(hit["e2e_ms"])
-            for miss, hit in zip(miss_samples, hit_samples, strict=True)
+            float(sample["e2e_ms"]) for sample in miss_samples + hit_samples
         )
         / 1000.0,
         "miss": {"e2e_ms": [float(sample["e2e_ms"]) for sample in miss_samples]},
@@ -1132,28 +1227,27 @@ def main() -> int:
                 for phase in fields
             } if diagnostic_miss_samples else {}),
             "phase_definition": {
-                "version": "vllm-gr-beam-search-v1-npu-events-v1-draft",
-                "e2e": "instrumented direct beam_search_v1 call start through return",
+                "version": "vllm-gr-ascend-v2-events-v2",
+                "e2e": "instrumented beam_search call through final NPU synchronization",
                 "prefill": (
                     "torch.npu.Event interval on the engine compute stream: entry to the "
-                    "PREFILL NPUEagerBeamStageRunner.execute through output-producing "
+                    "PREFILL AscendBeamExecution.execute through output-producing "
                     "PREFILL sample completion; excludes frontend dispatch"
                 ),
                 "decode": (
                     "torch.npu.Event interval on the engine compute stream: entry to the "
-                    "first DECODE NPUEagerBeamStageRunner.execute through the last Decode "
+                    "first DECODE AscendBeamExecution.execute through the last Decode "
                     "sample completion; excludes Prefill by stream ordering and includes "
                     "device idle inside Decode"
                 ),
                 "prefill_gpu_compute": (
                     "sum of the torch.npu.Event interval bracketing the PREFILL execute "
-                    "(model forward plus compute_logits) and the output-producing sample "
+                    "(preparation, forward/replay and logits) and the output-producing sample "
                     "window; excludes dispatch and the execute-to-sample gap"
                 ),
                 "decode_gpu_compute": (
                     "sum of per-stage torch.npu.Event intervals covering each Decode "
-                    "execute and the sample/beam-advance window; excludes CPU prepare and "
-                    "inter-stage queue gaps"
+                    "execute and sample windows including queue gaps inside each window"
                 ),
                 "device_idle": (
                     "device stage span minus the measured NPU compute clusters; a residual "
@@ -1162,10 +1256,10 @@ def main() -> int:
                 ),
                 "prefill_dispatch": (
                     "host wall from the post-synchronize submit anchor through entry to the "
-                    "PREFILL NPUEagerBeamStageRunner.execute; a subset of host_overhead"
+                    "PREFILL AscendBeamExecution.execute; a subset of host_overhead"
                 ),
                 "prefill_cpu_lead": (
-                    "host look-ahead depth: how far the CPU had advanced into first-Decode "
+                    "estimated host look-ahead depth: how far the CPU had advanced into first-Decode "
                     "preparation before the NPU finished Prefill"
                 ),
                 "host_overhead": (
@@ -1173,9 +1267,7 @@ def main() -> int:
                     "queueing, and terminal collection"
                 ),
                 "prefill_output_consumed": (
-                    "diagnostic only: submit boundary through completion of the "
-                    "output-producing PREFILL sample; the NPU runner has no separate async "
-                    "output queue, so this marks the same boundary as Prefill sample completion"
+                    "submit to host return of PREFILL sample, including asynchronous submission"
                 ),
                 "average": "arithmetic mean over post-canonical diagnostic observations",
                 "decode_cache_semantics": "common phase; miss/hit are repeated observations, not additive components",
@@ -1188,7 +1280,7 @@ def main() -> int:
         },
         "phase_definition": {
             "version": "vllm-gr-canonical-beam-search-v1-npu-e2e-v1",
-            "e2e": "unmodified direct GRLLM.beam_search_v1 call start through NPU-complete return",
+            "e2e": "GRLLM.beam_search start through NPU-complete return",
             "cache_protocol": "paired cold miss followed by identical warm hit",
             "internal_stages": "reported separately from post-canonical diagnostic samples",
         },
@@ -1214,7 +1306,9 @@ def main() -> int:
             "beam_api": "beam_search_v1",
             "beam_execution_mode": "v1",
             "pipeline_version": "beam-search-v1-npu-async-final-output",
+            "graph_execution_before": graph_before,
             "graph_execution": graph_execution,
+            "measured_decode_graph": npu_beam_graph.get("workers"),
         },
         "npu_beam_graph": npu_beam_graph,
     }
@@ -1235,6 +1329,8 @@ def main() -> int:
             {
                 "beam_width": args.beam_width,
                 "input_length": args.input_length,
+                "diagnostic_batches": raw["diagnostic"]["num_prompts"],
+                "decode_graph": npu_beam_graph,
                 "e2e_miss_p50_ms": raw["distributions"]["e2e_ms_miss"]["p50"],
                 "e2e_hit_p50_ms": raw["distributions"]["e2e_ms_hit"]["p50"],
             },

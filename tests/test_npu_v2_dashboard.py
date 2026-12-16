@@ -262,7 +262,7 @@ def test_mkdocs_registers_v2_assets_with_cache_buster() -> None:
     # renderer code under a new query string. Both the renderer script and the
     # stylesheet carry today's cache-buster; bump them together when either one
     # changes.
-    assert "npu-v2-dashboard.js?v=20261210-2" in mkdocs_yml
+    assert "npu-v2-dashboard.js?v=20261216-1" in mkdocs_yml
     assert "npu-v2-dashboard.css?v=20261119-2" in mkdocs_yml
 
 
@@ -286,3 +286,69 @@ def test_v2_builder_leaves_legacy_artifacts_untouched(tmp_path: Path) -> None:
         "tools/daily_benchmark/npu_daily_runner.sh",
     ):
         assert (WORKTREE / rel).exists(), rel
+
+@pytest.mark.cpu_test
+def test_raw_v2_date_and_failures_survive_a_fresh_checkout(tmp_path):
+    source = tmp_path / "vllm-gr-npu-v2" / "910B1" / "2026-12-16" / "OneRec"
+    raw = synthetic_raw_v2()
+    raw["diagnostic"] = {"num_prompts": 0, "distributions": {}, "unavailable": "no stage"}
+    raw["npu_beam_graph"] = {"unavailable": "no counters"}
+    write_result(source, raw)
+    collect = load_builder().collect_raw_v2_points
+    point, = collect([tmp_path], None)
+    assert point["date"] == "2026-12-16"
+    assert point["diagnostic_unavailable"] == "no stage"
+    assert point["graph"] == {"unavailable": "no counters"}
+    assert collect([tmp_path], "2026-12-17")[0]["date"] == "2026-12-17"
+
+
+@pytest.mark.cpu_test
+def test_render_measured_graph_and_missing_probe(tmp_path):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required for dashboard rendering")
+    source = tmp_path / "runs"
+    raw = synthetic_raw_v2()
+    raw["diagnostic"]["num_prompts"] = 4
+    raw["npu_beam_graph"].update({
+        "scope": "canonical", "verified": True, "full_dispatches": 16,
+        "workers": [{"full_dispatches": 16, "expected": 16, "fallbacks": 0}],
+    })
+    write_result(source, raw)
+    point, = load_builder().collect_raw_v2_points([source], "2026-12-16")
+    # Exercise the shipped renderer without a browser or an npm dependency.
+    script = """
+const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
+const src = fs.readFileSync(process.argv[1], "utf8");
+const doc = { readyState: "loading", addEventListener() {} };
+const ctx = { document: doc };
+vm.runInNewContext(src.replace("  async function boot()",
+    "  globalThis.test = {renderLatest, renderConfig, renderStageFigure, lineChart}; async function boot()"), ctx);
+const run = JSON.parse(fs.readFileSync(0, "utf8")), root = {};
+ctx.test.renderLatest(root, run);
+assert.match(root.innerHTML, /Decode graph · verified/);
+ctx.test.renderConfig(root, run);
+assert.match(root.innerHTML, /16\\/16 replays · 0 fallbacks/);
+ctx.test.renderStageFigure(root, run);
+assert.match(root.innerHTML, /<svg/);
+run.graph.verified = false;
+ctx.test.renderLatest(root, run);
+assert.match(root.innerHTML, /replay mismatch/);
+const gap = {...run, date: "2026-12-15", diagnostic_distributions: {}, graph: {}};
+ctx.test.renderLatest(root, gap);
+assert.match(root.innerHTML, /Decode graph · N\\/A/);
+assert.match(root.innerHTML, /Stage timing · N\\/A/);
+assert.doesNotMatch(root.innerHTML, /0 fallbacks|verified/);
+gap.graph.unavailable = "<example>";
+ctx.test.renderConfig(root, gap);
+assert.match(root.innerHTML, /&lt;example&gt;/);
+const chart = ctx.test.lineChart([{...run, date: "2026-12-14"}, gap, run],
+  {measurement: "diagnostic", cache_state: "miss", key: "decode_ms", label: "Decode", unit: "ms"}, "mean");
+assert.doesNotMatch(chart, /class="vgr-trend-line [^>]*><title>/);
+assert.match(chart, /12-15/);
+"""
+    result = subprocess.run(
+        [node, "-e", script, str(DASHBOARD_JS)], input=json.dumps(point),
+        capture_output=True, encoding="utf-8",
+    )
+    assert result.returncode == 0, result.stderr
