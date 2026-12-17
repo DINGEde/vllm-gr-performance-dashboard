@@ -21,6 +21,22 @@ EXPECTED = {
     for length in (5120, 10240)
     for suffix in ("", "-b2", "-b4")
 }
+EXPANDED_MATRIX_FROM = "2026-12-18"
+ADDED_SCENARIOS = {
+    "bw128-in128",
+    "bw128-in128-b2",
+    "bw128-in128-b4",
+    "bw128-in512-b2",
+    "bw128-in512-b4",
+    "bw256-in1024-b2",
+    "bw256-in1024-b4",
+    "bw256-in128",
+    "bw256-in128-b2",
+    "bw256-in128-b4",
+    "bw256-in512",
+    "bw256-in512-b2",
+    "bw256-in512-b4",
+}
 METRICS = {
     "e2el": "E2E miss",
     "e2el_hit": "E2E hit",
@@ -73,11 +89,15 @@ def check(runs, today: date):
                 and scenario["server_args"].get("model_runner") == "v2"):
             by_day[day][scenario["key"]].append(run)
 
+    expected_by_day = {
+        day: EXPECTED | ADDED_SCENARIOS if day >= EXPANDED_MATRIX_FROM else EXPECTED
+        for day in dates
+    }
     issues = []
     usable = {}
     for day, groups in by_day.items():
         usable[day] = {}
-        for key in sorted(EXPECTED):
+        for key in sorted(expected_by_day[day]):
             rows = groups[key]
             if len(rows) == 1 and rows[0]["run"]["status"] == "success" and rows[0]["run"]["trend_eligible"]:
                 usable[day][key] = rows[0]
@@ -105,7 +125,7 @@ def check(runs, today: date):
             if current_value > 1.05 * previous_value:
                 pct = (current_value / previous_value - 1) * 100
                 regressions.append((pct, f"`{key}` {label} {previous_value:.2f} → {current_value:.2f} ms（+{pct:.2f}%）"))
-    coverage = [f"- {day} 场景覆盖 {len(usable[day])}/{len(EXPECTED)}" for day in dates]
+    coverage = [f"- {day} 场景覆盖 {len(usable[day])}/{len(expected_by_day[day])}" for day in dates]
     lines = [f"## L20 看板巡检 {dates[0]}（北京时间）", "", *coverage]
     for title, values in (
         ("数据问题", issues),
