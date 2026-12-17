@@ -89,9 +89,9 @@ const sglangRun = (date, mean, hit) => ({
     key: "bw128-in1024", name: "RecIF video · sglang beam-128 · input-1024 · offline-c1",
     execution_mode: "offline", backend: "sglang-offline", beam_search: true, n: 128,
     input_tokens_target: 1024, batch_size: 1, max_concurrency: 1, num_prompts: 100,
-    pipeline_version: "sglang-trie-constrained-beam-v1",
+    pipeline_version: "sglang-unconstrained-beam-v1",
     server_args: { engine: "sglang", max_new_tokens: 3 },
-    benchmark_args: { phase_definition: { version: "sglang-trie-e2e-v1" } },
+    benchmark_args: { phase_definition: { version: "sglang-unconstrained-e2e-v1" } },
   },
   results: { requests: { completed: 100, failed: 0 }, latency_ms: { e2el: dist(mean), e2el_hit: dist(hit) } },
 });
@@ -102,14 +102,14 @@ check("isSglang leaves vllm-gr alone", trend.isSglang(vllmRun("2026-12-16", 120)
 check("modelRunner keeps sglang out of v1/v2", trend.modelRunner(sglangRun("2026-12-16", 140, 175)) === "sglang");
 check(
   "sglang legend label",
-  trend.trendSeriesLabel(sglangRun("2026-12-16", 140, 175)) === "sglang · trie-constrained beam",
+  trend.trendSeriesLabel(sglangRun("2026-12-16", 140, 175)) === "sglang · unconstrained beam",
   trend.trendSeriesLabel(sglangRun("2026-12-16", 140, 175)),
 );
 
 console.log("\n=== chart with both engines on the same date and scenario ===");
 const chart = trend.lineChart([vllmRun("2026-12-16", 120), sglangRun("2026-12-16", 140, 175)], "e2el", "mean", META);
 check("chart produced", chart.startsWith("<svg"));
-check("sglang legend shown", chart.includes("sglang · trie-constrained beam"));
+check("sglang legend shown", chart.includes("sglang · unconstrained beam"));
 check("sglang series styled", chart.includes("is-sglang"));
 check("sglang marker carries the sglang version", chart.includes("sglang 1.0.1.dev20261215"));
 check(
@@ -184,7 +184,7 @@ check("runner picker lists only vllm-gr runners", !runner.innerHTML.toLowerCase(
 check("count reports the sglang series", elements.get("vgr-count").textContent.includes("sglang"), elements.get("vgr-count").textContent);
 const core = elements.get("vgr-core-trend-grid").innerHTML;
 check("core trend draws the vllm-gr series", core.includes("Model Runner V2"));
-check("core trend overlays the sglang series", core.includes("is-sglang") && core.includes("sglang · trie-constrained beam"));
+check("core trend overlays the sglang series", core.includes("is-sglang") && core.includes("sglang · unconstrained beam"));
 check("run history excludes sglang", !elements.get("vgr-run-history").innerHTML.includes("daily-sglang"));
 check("selected run stays vllm-gr", elements.get("vgr-latest").innerHTML.includes("RecIF video · beam-128"), elements.get("vgr-latest").innerHTML.slice(0, 200));
 

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Build ``sglang.daily.v1`` summaries from the sglang OneRec constrained-E2E record.
+"""Build ``sglang.daily.v1`` summaries from the sglang OneRec unconstrained-beam E2E record.
 
 The sglang benchmark runs on the L20 host (container ``sglang-l20``) and emits
 
-* ``onerec-constrained-e2e.json`` - raw per-sample E2E measurements, and
-* ``step4-e2e-record.json``      - the checksummed provenance envelope around it.
+* ``onerec-unconstrained-e2e.json``   - raw per-sample E2E measurements, and
+* ``step6-unconstrained-record.json`` - the checksummed provenance envelope around it.
 
 This tool turns those runner artifacts into the compact ``sglang.daily.v1``
 summaries committed under ``runs/sglang/L20/<date>/.../sglang-summary.json``.
@@ -24,10 +24,10 @@ from typing import Any
 
 SCHEMA_VERSION = "sglang.daily.v1"
 SUMMARY_NAME = "sglang-summary.json"
-SGLANG_PIPELINE = "sglang-trie-constrained-beam-v1"
-SGLANG_GRAPH_PIPELINE = "sglang-trie-constrained-beam-graph-v1"
-PHASE_VERSION = "sglang-trie-e2e-v1"
-GRAPH_PHASE_VERSION = "sglang-trie-e2e-graph-v1"
+SGLANG_PIPELINE = "sglang-unconstrained-beam-v1"
+SGLANG_GRAPH_PIPELINE = "sglang-unconstrained-beam-graph-v1"
+PHASE_VERSION = "sglang-unconstrained-e2e-v1"
+GRAPH_PHASE_VERSION = "sglang-unconstrained-e2e-graph-v1"
 SHANGHAI = timezone(timedelta(hours=8))
 
 # Measured on the L20 host with ``docker inspect sglang-l20`` / ``nvidia-smi`` on
@@ -51,8 +51,8 @@ DEFAULT_ENVIRONMENT: dict[str, Any] = {
 }
 
 RUN_NOTES = [
-    "Offline constrained beam E2E through sglang Engine.generate with the native "
-    "trie_output_head built from vllm-gr's video constraint catalog.",
+    "Offline unconstrained beam E2E through sglang Engine.generate on the base "
+    "OneRec-1.7B weights (no trie output head / constraint mask).",
     "Each sample is flush_cache -> timed beam(miss) -> untimed plain seed -> timed "
     "beam(hit) with one outer perf_counter_ns clock and a final torch.cuda.synchronize().",
     "Batch scenarios use consecutive groups of batch_size samples in vllm-gr's "
@@ -64,15 +64,13 @@ RUN_NOTES = [
 ]
 
 GRAPH_ENV_NOTE = (
-    "Runner env: SGLANG_ENABLE_BEAM_DECODE_GRAPH=1 and "
-    "SGLANG_ENABLE_BEAM_TRIE_SELECTION_GRAPH=1, so beam decode replays captured "
-    "CUDA graphs (compact trie head only). With both unset, sglang runs beam decode "
-    "eagerly and the earlier 2026-12-16 default-configuration record showed a "
-    "~174-177 ms batch-1 hit floor regardless of input length."
+    "Runner env: SGLANG_ENABLE_BEAM_DECODE_GRAPH=1, so beam decode replays captured "
+    "CUDA graphs. With it unset, sglang runs beam decode eagerly and a batch-1 hit "
+    "carries a large fixed per-step host-launch floor."
 )
 EAGER_ENV_NOTE = (
     "Runner used the default sglang server environment (SGLANG_ENABLE_BEAM_DECODE_GRAPH "
-    "unset), so beam decode runs eagerly and the batch-1 hit carries a ~174 ms floor."
+    "unset), so beam decode runs eagerly."
 )
 
 
@@ -150,7 +148,6 @@ def build_summary(
     git_sha = sglang_git_sha(sglang_version)
     server_env = protocol.get("server_env") or {}
     beam_decode_graph = str(server_env.get("SGLANG_ENABLE_BEAM_DECODE_GRAPH", "")) == "1"
-    trie_selection_graph = str(server_env.get("SGLANG_ENABLE_BEAM_TRIE_SELECTION_GRAPH", "")) == "1"
     pipeline_version = SGLANG_GRAPH_PIPELINE if beam_decode_graph else SGLANG_PIPELINE
     phase_version = GRAPH_PHASE_VERSION if beam_decode_graph else PHASE_VERSION
     raw_by_key = {scenario["key"]: scenario for scenario in artifact["scenarios"]}
@@ -247,9 +244,8 @@ def build_summary(
                     "max_new_tokens": max_new_tokens,
                     "ignore_eos": True,
                     "temperature": 0,
-                    "trie_constraint": True,
+                    "trie_constraint": False,
                     "beam_decode_graph": beam_decode_graph,
-                    "trie_selection_graph": trie_selection_graph,
                     "server_env": dict(server_env),
                 },
                 "benchmark_args": {

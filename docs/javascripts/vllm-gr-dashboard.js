@@ -148,7 +148,7 @@
   }
 
   function pipelineLabel(run) {
-    if (isSglang(run)) return "trie-constrained beam";
+    if (isSglang(run)) return "unconstrained beam";
     return pipelineVersion(run) === LEGACY_PIPELINE
       ? "Legacy beam_search"
       : `Model Runner ${modelRunner(run).toUpperCase()}`;

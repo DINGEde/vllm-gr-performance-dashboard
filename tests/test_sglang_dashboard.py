@@ -10,8 +10,8 @@ import pytest
 WORKTREE = Path(__file__).resolve().parents[1]
 SCRIPT = WORKTREE / "scripts" / "build_vllm_gr_dashboard.py"
 SGLANG_RUN = (
-    WORKTREE / "runs" / "sglang" / "L20" / "2026-12-16"
-    / "daily-sglang-graph-2026-12-16-654c3200-bw128-in1024-c1" / "sglang-summary.json"
+    WORKTREE / "runs" / "sglang" / "L20" / "2026-12-17"
+    / "daily-sglang-graph-2026-12-17-47a7e2e0-bw128-in1024-c1" / "sglang-summary.json"
 )
 VLLM_RUN = (
     WORKTREE / "runs" / "vllm-gr" / "L20" / "2026-12-16"
