@@ -218,6 +218,26 @@ def raw_v2_date(path: Path, override: str | None) -> str:
     return run_date_for(path, override)
 
 
+def prefix_cache_summary(block: dict[str, Any], scope: str) -> dict[str, Any]:
+    """Keep per-call cache observations in the archive. Legacy runs have no evidence."""
+    report = block.get("prefix_cache")
+    if not isinstance(report, dict) or not report:
+        return {}
+    samples = report.get("samples")
+    if (report.get("scope") != scope or not isinstance(samples, list) or not samples
+            or report.get("pairs") != len(samples)
+            or any(len((block.get(side) or {}).get("e2e_ms", [])) != len(samples)
+                   for side in ("miss", "hit"))):
+        return {"scope": scope, "status": "unavailable", "detail": "incomplete cache evidence"}
+    if report.get("verified") is True and (
+        report.get("verified_pairs") != len(samples)
+        or report.get("observed_pairs") != len(samples)
+        or any(not isinstance(s, dict) or s.get("status") != "verified" for s in samples)
+    ):
+        return {"scope": scope, "status": "unavailable", "detail": "inconsistent cache evidence"}
+    return {key: value for key, value in report.items() if key != "samples"}
+
+
 def collect_raw_v2_points(
     sources: list[Path], date_override: str | None
 ) -> list[dict[str, Any]]:
@@ -240,10 +260,14 @@ def collect_raw_v2_points(
             diagnostic = probe.get("distributions", {})
             graph = result.get("npu_beam_graph") or {}
             engine = result.get("engine_config") or {}
+            cache = prefix_cache_summary(result, "canonical")
+            diagnostic_cache = prefix_cache_summary(probe, "diagnostic")
             points.append(
                 {
                     "date": raw_v2_date(path, date_override),
                     "scenario_key": raw_v2_scenario_key(result),
+                    **({"prefix_cache": cache} if cache else {}),
+                    **({"diagnostic_prefix_cache": diagnostic_cache} if diagnostic_cache else {}),
                     "diagnostic_batches": probe.get("num_prompts"),
                     "diagnostic_requested": result.get("diagnostic_batches_requested"),
                     "diagnostic_unavailable": probe.get("unavailable"),
@@ -296,6 +320,12 @@ def collect_raw_v2_points(
                         "catalog": engine.get("catalog_path"),
                         "prompt": result.get("prompt"),
                         "execution": engine.get("npu_execution"),
+                        "runtime": engine.get("runtime"),
+                        "runner_classes": result.get("native_model_runner_classes"),
+                        "device_id": engine.get("device_id"),
+                        "block_size": engine.get("block_size"),
+                        "reset_before_repeat": engine.get("reset_before_repeat"),
+                        "versions": engine.get("versions"),
                         "constraint_table_backend": engine.get("constraint_table_backend"),
                         "max_model_len": result.get("max_model_len", engine.get("max_model_len")),
                         "generated_steps": result.get("generated_steps"),

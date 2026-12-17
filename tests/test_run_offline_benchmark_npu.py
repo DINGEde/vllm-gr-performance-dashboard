@@ -209,12 +209,15 @@ def test_raw_v2_document_contract_is_present(benchmark) -> None:
         assert f'"{field}"' in source, field
     assert '"npu_beam_graph"' in source
     assert '"engine_config"' in source
-    assert '"constraint_table_backend": "npu"' in source
+    assert '"constraint_table_backend": "platform"' in source
     assert '"npu_execution": args.execution' in source
 
 
 @pytest.mark.cpu_test
-@pytest.mark.parametrize("failure", [None, "stage", "graph", "fallback", "eager", "disabled"])
+@pytest.mark.parametrize("failure", [
+    None, "stage", "graph", "fallback", "eager", "disabled",
+    "control", "short", "no_metrics", "stale", "cold_reuse", "no_reuse", "mixed_rows", "no_frame",
+])
 def test_ascend_v2_telemetry(benchmark, monkeypatch, tmp_path, failure):
     """Exercise the actual CLI, timing hooks, raw output and snapshot without an NPU."""
     import sys
@@ -262,8 +265,10 @@ def test_ascend_v2_telemetry(benchmark, monkeypatch, tmp_path, failure):
     original = Owner.execute, Owner.sample, Client.submit_once, Client.wait_final
 
     class Engine:
+        llm_engine = NS(vllm_config=NS(cache_config=NS(block_size=512 if failure == "short" else 128)))
         def __enter__(self):
             self.replays = 0
+            self.queries = self.hits = 0
             return self
 
         def __exit__(self, *args):
@@ -273,7 +278,17 @@ def test_ascend_v2_telemetry(benchmark, monkeypatch, tmp_path, failure):
             return object()
 
         def reset_prefix_cache(self):
+            self.repeat = False
             return True
+
+        def get_metrics(self):
+            calls.append("snapshot")
+            if failure == "no_metrics":
+                raise RuntimeError("offline")
+            return [
+                NS(name="vllm:prefix_cache_queries", labels={"engine": "0"}, value=self.queries),
+                NS(name="vllm:prefix_cache_hits", labels={"engine": "0"}, value=self.hits),
+            ]
 
         def collective_rpc(self, name):
             assert name == "get_gr_beam_graph_runtime_stats"
@@ -284,18 +299,35 @@ def test_ascend_v2_telemetry(benchmark, monkeypatch, tmp_path, failure):
             return [{
                 "captured_shapes": [(4, 128)],
                 "full_dispatches": self.replays - fallback,
+                "replays": {"TND": self.replays // 4, "BSND": self.replays // 4},
                 "fallbacks": 5 + fallback,
                 "gr_prefill_kv_bounds": {(512, 4): 128},
             }]
 
         def beam_search(self, prompts, params, **kwargs):
             client, owner = Client(), Owner()
+            ids = tuple(p["cache_salt"] for p in prompts)
+            assert len(set(ids)) == 4
+            if self.repeat:
+                assert ids == self.last_ids
+            self.last_ids = ids
+            reused = (self.repeat and failure not in ("no_reuse", "short")) or failure == "cold_reuse"
+            cached = [384 if reused else 0] * 4
+            if failure == "mixed_rows":
+                cached[0] = 0
+            if failure != "stale":
+                self.queries += 4 * 512
+                self.hits += sum(cached)
+            self.repeat = True
             client.submit_once()
             for kind in ("prefill", "decode", "decode"):
                 if failure == "stage" and kind == "decode":
                     continue
-                metadata = NS(kind=NS(value=kind))
-                owner.execute(NS(gr_stage_metadata={"row": metadata}))
+                metadata = NS(kind=NS(value=kind), stage_index=0,
+                              request_ids=ids, num_prompt_tokens_by_request=(512,) * 4)
+                scheduled = dict(reversed(list(zip(ids, (512 - n for n in cached)))))
+                owner.execute(NS(gr_stage_metadata={"row": metadata},
+                                 num_scheduled_tokens={} if failure == "no_frame" else scheduled))
                 owner.sample()
             self.replays += 2
             client.wait_final()
@@ -318,17 +350,18 @@ def test_ascend_v2_telemetry(benchmark, monkeypatch, tmp_path, failure):
     factory = NS(from_pretrained=lambda *a, **kw: object())
     for name, module in {
         "transformers": NS(AutoConfig=factory, AutoTokenizer=factory),
-        "vllm_gr.entrypoints.gr": NS(GRLLM=lambda **kw: Engine()),
+        "vllm.inputs": NS(tokens_input=lambda ids, **kw: dict(prompt_token_ids=ids, **kw)),
+        "vllm_gr.entrypoints.llm": NS(GRLLM=lambda **kw: Engine()),
         "vllm_gr.sampling_params": NS(BeamSearchParams=NS),
         "vllm_gr.entrypoints.beam_search.client": NS(BeamSearchClient=Client),
-        "vllm_gr.v1.worker.npu.v2.beam_runner": NS(AscendBeamExecution=Owner),
+        "vllm_gr.platforms.npu.beam_runner": NS(AscendBeamExecution=Owner),
     }.items():
         monkeypatch.setitem(sys.modules, name, module)
     output = tmp_path / "vllm-gr-npu-v2.json"
     monkeypatch.setenv("VLLM_ENABLE_V1_MULTIPROCESSING", "0")
     monkeypatch.delenv("NPU_STAGE_DEBUG", raising=False)
     monkeypatch.setattr(sys, "argv", [
-        "driver", "--output", str(output), "--catalog", "catalog", "--prompt", "prompt",
+        "driver", *(["--reset-before-repeat"] if failure == "control" else []), "--output", str(output), "--catalog", "catalog", "--prompt", "prompt",
         "--beam-width", "128", "--batch-size", "4", "--input-length", "512",
         "--warmup-requests", "1", "--diagnostic-prompts", "0" if failure == "disabled" else "1",
         "--execution", "eager" if failure == "eager" else "graph",
@@ -338,6 +371,53 @@ def test_ascend_v2_telemetry(benchmark, monkeypatch, tmp_path, failure):
     raw = json.loads(output.read_text(encoding="utf-8"))
     point, = load_npu_builder().collect_raw_v2_points([output], None)
     assert len(point["miss_samples"]) == len(point["hit_samples"]) == 25
+    if failure in ("control", "short"):
+        expected = "control_zero" if failure == "control" else "no_reusable_block"
+        assert point["config"]["block_size"] == (128 if failure == "control" else 512)
+        assert point["config"]["reset_before_repeat"] is (failure == "control")
+        for block in (point["prefix_cache"], point["diagnostic_prefix_cache"]):
+            assert block["status"] == expected and not block["verified"]
+            assert block["first_cached_tokens"] == block["repeat_cached_tokens"] == 0
+        assert calls.count("snapshot") == (4 if failure == "control" else 3) * 25
+        return
+    assert calls.count("snapshot") == 3 * 25
+    i = calls.index("snapshot")
+    assert calls[i:i+13] == ["snapshot", "clock", "submit", "wait", "sync", "clock",
+                             "snapshot", "clock", "submit", "wait", "sync", "clock", "snapshot"]
+    cache = point["prefix_cache"]
+    assert raw["engine_config"]["disable_log_stats"] is False
+    assert point["config"]["runtime"] == "native-ascend"
+    assert point["config"]["runner_classes"] == ["FakeV2Runner"]
+    assert point["config"]["constraint_table_backend"] == "platform"
+    assert len(raw["prefix_cache"]["samples"]) == 25 and "samples" not in cache
+    assert cache["scope"] == "canonical" and cache["unit"] == "batch"
+    assert cache["pairs"] == 25
+    if failure in ("no_metrics", "stale"):
+        assert cache["status"] == "unavailable" and not cache["verified"]
+        assert cache["observed_pairs"] == 0 and "first_cached_tokens" not in cache
+    elif failure in ("cold_reuse", "no_reuse"):
+        assert cache["status"] == "mismatch" and cache["mismatched_pairs"] == 25
+        assert cache["detail"] == ("no_repeat_reuse" if failure == "no_reuse" else "unexpected_first_reuse")
+    else:
+        assert cache["verified"] and cache["verified_pairs"] == 25
+        assert cache["tokens_per_side"] == 51200 and cache["first_cached_tokens"] == 0
+        assert cache["repeat_cached_tokens"] == (28800 if failure == "mixed_rows" else 38400)
+    if failure in ("stage", "disabled"):
+        assert "diagnostic_prefix_cache" not in point
+    else:
+        diag = point["diagnostic_prefix_cache"]
+        assert diag["scope"] == "diagnostic" and diag["unit"] == "request"
+        assert diag["pairs"] == 1 and "samples" not in diag
+        if failure == "no_frame":
+            assert diag["status"] == "unavailable"
+        elif failure in ("no_reuse", "mixed_rows", "cold_reuse"):
+            assert not diag["verified"] and diag["status"] == "mismatch"
+            if failure == "mixed_rows":
+                assert diag["detail"] == "mixed_repeat_rows"
+                pair, = raw["diagnostic"]["prefix_cache"]["samples"]
+                assert pair["repeat"]["cached_tokens_by_request"] == [0, 384, 384, 384]
+        else:
+            assert diag["verified"] and diag["repeat_cached_tokens"] == 1536
     graph = point["graph"]
     snapshots = [item for item in calls if isinstance(item, tuple)]
     if failure == "eager":
@@ -353,6 +433,7 @@ def test_ascend_v2_telemetry(benchmark, monkeypatch, tmp_path, failure):
             assert graph["full_dispatches"] == (99 if failure == "fallback" else 100)
             assert graph["fallbacks"] == int(failure == "fallback")
             assert graph["workers"][0]["expected"] == 100
+            assert graph["workers"][0]["prefill_replays"] == {"TND": 25, "BSND": 25, "calls": 50}
             assert graph["captured_shapes"] == [[4, 128]]
     if failure in ("stage", "disabled"):
         assert not point["diagnostic_distributions"]
@@ -372,6 +453,111 @@ def test_ascend_v2_telemetry(benchmark, monkeypatch, tmp_path, failure):
         assert data["decode_gpu_compute_ms"] == [4.0]
         assert data["e2e_ms"][0] == 10 + data["host_overhead_ms"][0]
         assert point["diagnostic_distributions"]["decode_ms_" + state]["mean"] == 7.0
+
+
+@pytest.mark.cpu_test
+@pytest.mark.parametrize("mode, batch", [("graph", 4), ("eager", 1)])
+def test_native_config_uses_platform_and_upstream_builder(benchmark, tmp_path, monkeypatch, mode, batch):
+    import sys
+    from types import SimpleNamespace as NS
+
+    model, catalog, table = (tmp_path / name for name in ("model", "catalog", "table"))
+
+    def compile_table(*args):
+        assert args == (model.resolve(), catalog.resolve(), table)
+        return "artifact", "tokenizer"
+
+    monkeypatch.setitem(sys.modules, "vllm_gr.constraints.artifact_builder",
+                        NS(build_single_trie_artifact=compile_table))
+    config, resource = benchmark.build_v1_constraint_config(
+        model=model, catalog=catalog, artifact=table, beam_width=256, candidate_width=256,
+        max_decode_steps=3, batch_size=batch, execution=mode,
+    )
+    assert resource["tokenizer_digest"] == "tokenizer"
+    assert config["constraint_table"]["backend"] == "platform"
+    assert config["beam_batch_sizes"] == sorted({1, batch})
+    assert config["decode_graph_batch_size"] == batch
+    assert config["prefill_graph_enabled"] == config["beam_graph_enabled"] == (mode == "graph")
+    kwargs = benchmark.build_engine_kwargs(
+        model=str(model), beam_width=256, batch_size=batch, input_length=10240,
+        max_model_len=16384, candidate_width=256, execution=mode, v1_config=config,
+    )
+    assert kwargs["gr"] is config and "additional_config" not in kwargs
+    assert kwargs["max_num_batched_tokens"] >= batch * 10240
+
+
+@pytest.mark.cpu_test
+def test_native_worker_guard(benchmark):
+    from types import SimpleNamespace as NS
+
+    name = "vllm_gr.platforms.npu.model_runner.AscendModelRunner"
+    identity = {"device": "npu:0", "runner": name}
+    engine = NS(collective_rpc=lambda f: [identity])
+    assert benchmark.verify_npu_runner(engine) == [name]
+    identity["runner"] = "legacy.Runner"
+    with pytest.raises(RuntimeError, match="native AscendModelRunner"):
+        benchmark.verify_npu_runner(engine)
+
+
+@pytest.mark.cpu_test
+def test_prefill_counter_reset_does_not_invalidate_decode(benchmark):
+    start = dict(captured_shapes=[[4, 256]], full_dispatches=4, fallbacks=0,
+                 prefill_replays={"TND": 2, "BSND": 0})
+    end = dict(start, full_dispatches=12, prefill_replays={"TND": 1, "BSND": 0})
+    graph = benchmark.measured_decode_graph([start], [end], 4, [256] * 3, 4)
+    assert graph["verified"] and "prefill_replays" not in graph["workers"][0]
+
+
+@pytest.mark.cpu_test
+def test_prefix_counter_identity_and_bounds(benchmark):
+    from types import SimpleNamespace as NS
+    query = NS(name="vllm:prefix_cache_queries", value=256, labels={"engine": "0"})
+    hit = NS(name="vllm:prefix_cache_hits", value=128, labels={"engine": "0"})
+    for metrics in ([], [query], [hit, hit, query], [query, query, hit],
+                    [query, NS(name=hit.name, labels={}, value=1)],
+                    [query, NS(name=hit.name, labels=query.labels, value=True)],
+                    [query, NS(name=hit.name, labels=query.labels, value=-1)]):
+        assert "error" in benchmark.prefix_counters(NS(get_metrics=lambda: metrics))
+    before = benchmark.prefix_counters(NS(get_metrics=lambda: [query, hit]))
+    good = dict(before, queries=512, hits=256)
+    assert benchmark.prefix_delta(before, good, 256, 2)["cached_tokens"] == 128
+    for after in (before, dict(good, labels={}), dict(good, queries=0),
+                  dict(good, queries=513), dict(good, hits=127), dict(good, hits=383)):
+        assert "error" in benchmark.prefix_delta(before, after, 256, 2)
+
+
+@pytest.mark.cpu_test
+def test_prefill_evidence_handles_missing_or_inconsistent_native_frames(benchmark):
+    from types import SimpleNamespace as NS
+
+    prompts = [{"prompt_token_ids": [1] * 127}]
+    params = NS(begin_token="sid")
+    stage = NS(kind=NS(value="prefill"), stage_index=0, request_ids=("a",),
+               num_prompt_tokens_by_request=(128,))
+    frame = NS(gr_stage_metadata={"batch": stage}, num_scheduled_tokens={"a": 16},
+               scheduled_new_reqs=[NS(req_id="a", num_computed_tokens=112)])
+    assert benchmark.prefill_cache([frame], prompts, params)["cached_tokens_by_request"] == [112]
+    for frames in ([], [frame, frame]):
+        assert "error" in benchmark.prefill_cache(frames, prompts, params)
+    frame.scheduled_new_reqs[0].num_computed_tokens = 0
+    assert "disagree" in benchmark.prefill_cache([frame], prompts, params)["error"]
+    for count in [0, True, 129, -1]:
+        frame.num_scheduled_tokens["a"] = count
+        assert "error" in benchmark.prefill_cache([frame], prompts, params)
+
+
+@pytest.mark.cpu_test
+def test_cache_incomplete_pairs_stay_unverified(benchmark):
+    first = {"cache": {"cached_tokens": 0, "queried_tokens": 1024}}
+    repeat = {"cache": {"cached_tokens": 896, "queried_tokens": 1024}}
+    missing = {"cache": {"error": "unavailable"}}
+    report = benchmark.cache_report([first, first], [repeat, missing])
+    assert report["status"] == "unavailable" and report["verified"] is False
+    assert report["observed_pairs"] == report["verified_pairs"] == 1
+    assert report["tokens_per_side"] == 1024
+    assert not load_npu_builder().prefix_cache_summary({}, "canonical")
+    raw = {"prefix_cache": report, "miss": {"e2e_ms": [1, 2]}, "hit": {"e2e_ms": [1]}}
+    assert load_npu_builder().prefix_cache_summary(raw, "canonical")["status"] == "unavailable"
 
 
 @pytest.mark.cpu_test

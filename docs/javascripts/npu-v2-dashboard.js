@@ -86,10 +86,40 @@
       : version;
   }
 
-  const CACHE_SERIES = [
-    { state: "miss", label: "Cold / miss" },
-    { state: "hit", label: "Warm / hit" },
-  ];
+  // These raw.v2 keys encode call order even when prefix reuse is unavailable.
+  const CALL_LABEL = { miss: "First", hit: "Repeat" };
+  const CACHE_SERIES = Object.entries(CALL_LABEL).map(([state, label]) => ({state, label}));
+
+  function cacheStatus(run, diagnostic = false) {
+    const info = diagnostic ? run.diagnostic_prefix_cache : run.prefix_cache;
+    const label = diagnostic ? "Diagnostic cache · per request" : "E2E cache · per batch";
+    if (!info || info.scope !== (diagnostic ? "diagnostic" : "canonical")) return label + " · N/A";
+    const count = info.pairs ? ` · ${info.verified_pairs}/${info.pairs} pairs` : "";
+    if (info.pairs > 0 && info.pairs === info.observed_pairs && info.tokens_per_side > 0
+        && info.first_cached_tokens === 0 && info.repeat_cached_tokens === 0) {
+      if (info.status === "no_reusable_block") return label + " · no reusable KV block";
+      if (info.status === "control_zero") return label + " · reset control · zero reuse";
+    }
+    if (info.status === "mismatch") return label + " · mismatch" + count;
+    if (info.status !== "verified" || info.verified !== true || !info.pairs
+        || info.verified_pairs !== info.pairs || info.observed_pairs !== info.pairs
+        || info.first_cached_tokens !== 0 || !(info.repeat_cached_tokens > 0)
+        || !(info.repeat_cached_tokens < info.tokens_per_side)) return label + " · N/A" + count;
+    const share = (100 * info.repeat_cached_tokens / info.tokens_per_side).toFixed(2);
+    return label + " · verified" + count + ` · ${share}% repeat tokens reused`;
+  }
+
+  function cacheDetails(info) {
+    if (!info) return null;
+    const details = [info.detail];
+    if (info.tokens_per_side > 0) {
+      const percent = (100 * info.repeat_cached_tokens / info.tokens_per_side).toFixed(2);
+      details.push(`${info.observed_pairs}/${info.pairs} pairs observed`,
+        `first ${info.first_cached_tokens}/${info.tokens_per_side} tokens reused`,
+        `repeat ${info.repeat_cached_tokens}/${info.tokens_per_side} tokens reused (${percent}%)`);
+    }
+    return details.filter(Boolean).join(" · ");
+  }
 
   function graphStatus(run) {
     const graph = run.graph || {};
@@ -99,6 +129,13 @@
       return graph.full_dispatches == null ? "Decode graph · N/A" : "Decode graph · unverified totals";
     }
     return graph.verified === true ? "Decode graph · verified" : "Decode graph · replay mismatch";
+  }
+
+  function prefillStatus(worker) {
+    const p = worker?.prefill_replays;
+    if (!p || ![p.TND, p.BSND, p.calls].every(n => Number.isInteger(n) && n >= 0)
+        || !p.calls || p.TND + p.BSND > p.calls) return "N/A";
+    return `TND ${p.TND} · BSND ${p.BSND} · ${p.calls} calls`;
   }
 
   function stageStatus(run) {
@@ -122,10 +159,10 @@
     const decode = cachedDistributions(run, "diagnostic", "decode_ms_miss");
     const distHint = (dist) => (dist.mean != null ? `P50 ${fmt(dist.p50)} ms · P90 ${fmt(dist.p90)} ms` : "not collected");
     const kpis = [
-      ["Avg Offline E2E miss", e2eMiss.mean, "ms", `${distHint(e2eMiss)} · reset → measured miss`],
-      ["Avg Offline E2E hit", e2eHit.mean, "ms", `${distHint(e2eHit)} · identical prompt after the miss`],
-      ["Avg Prefill", prefill.mean, "ms", `${distHint(prefill)} · post-canonical diagnostic sample`],
-      ["Avg Decode", decode.mean, "ms", `${distHint(decode)} · post-canonical diagnostic sample`],
+      ["Avg Offline E2E first", e2eMiss.mean, "ms", `${distHint(e2eMiss)} · after cache reset`],
+      ["Avg Offline E2E repeat", e2eHit.mean, "ms", `${distHint(e2eHit)} · identical batch`],
+      ["Avg Prefill first", prefill.mean, "ms", `${distHint(prefill)} · post-canonical diagnostic sample`],
+      ["Avg Decode first", decode.mean, "ms", `${distHint(decode)} · post-canonical diagnostic sample`],
     ].map(([label, value, suffix, hint]) => kpi(label, fmt(value), suffix, hint)).join("");
     const tags = [
       `<span>batch ${escapeHtml(scenario.batch_size ?? "?")}</span>`,
@@ -134,7 +171,11 @@
       `<span>${escapeHtml(config.execution || "unknown")} requested</span>`,
       `<span>constraint ${escapeHtml(config.constraint_table_backend || "npu")}</span>`,
       `<span>${escapeHtml(graphStatus(run))}</span>`,
+      run.graph?.workers?.length === 1 && config.runtime === "native-ascend"
+        ? `<span>Prefill graph · ${escapeHtml(prefillStatus(run.graph.workers[0]))}</span>` : "",
       `<span>${escapeHtml(stageStatus(run))}</span>`,
+      `<span>${escapeHtml(cacheStatus(run))}</span>`,
+      `<span>${escapeHtml(cacheStatus(run, true))}</span>`,
       `<span>${escapeHtml(run.completed ?? 0)} passed / ${escapeHtml(run.failed ?? 0)} failed</span>`,
     ].join("");
     root.innerHTML = `
@@ -159,6 +200,12 @@
     const graph = run.graph || {};
     const rows = [
       ["Device", "Ascend 910B1 NPU"],
+      ["Runtime", config.runtime],
+      ["GR revision", run.source_meta?.git_sha],
+      ["Model runner", config.runner_classes?.join(", ")],
+      ["Visible NPU ID", config.device_id],
+      ["Package versions", Object.entries(config.versions || {}).map(([k,v]) => k + " " + v).join(", ")],
+      ["KV block size (tokens)", config.block_size],
       ["Requested execution", config.execution],
       ["Constraint table backend", config.constraint_table_backend],
       ["Pipeline version", run.pipeline_version],
@@ -174,10 +221,14 @@
       ["Max model len", config.max_model_len],
       ["Memory utilization", config.gpu_memory_utilization],
       ["Single request", config.single_request],
-      ["Measured / warmup", `${run.num_prompts} / ${run.warmup_requests}`],
+      ["Measured requests / warmup batch pairs", `${run.num_prompts} / ${run.warmup_requests}`],
       ["Completed / failed", `${run.completed} / ${run.failed}`],
       ["Aggregate output tokens", run.aggregate_output_tokens],
-      ["Cumulative miss time", run.duration_seconds != null ? `${fmt(run.duration_seconds)} s` : null],
+      ["Cumulative first-call time", run.duration_seconds != null ? `${fmt(run.duration_seconds)} s` : null],
+      ["Prefix reuse · E2E", cacheStatus(run)],
+      ["Engine counters", cacheDetails(run.prefix_cache)],
+      ["Prefix reuse · stage timing", cacheStatus(run, true)],
+      ["Prefill scheduling", cacheDetails(run.diagnostic_prefix_cache)],
       ["Stage timing", stageStatus(run)],
       ["Stage timing details", run.diagnostic_unavailable || run.diagnostic_version],
       ["Beam decode graph", graphStatus(run)],
@@ -187,6 +238,9 @@
         `Measured Decode · worker ${rank}`,
         `${worker.full_dispatches}/${worker.expected} replays · ${worker.fallbacks} fallbacks` +
           (worker.missing_shapes?.length ? ` · missing ${worker.missing_shapes.map((s) => s.join("x")).join(", ")}` : ""),
+      ]),
+      ...(graph.workers || []).map((worker, rank) => [
+        `Measured Prefill · worker ${rank}`, prefillStatus(worker),
       ]),
       ["Legacy full dispatches", graph.scope ? null : graph.full_dispatches],
       ["Legacy fallbacks", graph.scope ? null : graph.fallbacks],
@@ -216,7 +270,7 @@
     const latency = run.diagnostic_distributions || {};
     const hasBreakdown = ["prefill_gpu_compute_ms_miss", "decode_gpu_compute_ms_hit"].some((key) => latency[key]);
     if (!hasBreakdown) {
-      root.innerHTML = '<div class="vgr-empty">No NPU-compute Miss/Hit breakdown was collected for this run. Select a run with the diagnostic stage sample for the full split.</div>';
+      root.innerHTML = '<div class="vgr-empty">No NPU-compute breakdown by call order was collected for this run. Select a run with the diagnostic stage sample for the full split.</div>';
       return;
     }
     const cell = (key) => {
@@ -226,7 +280,7 @@
     root.innerHTML = `
       <div class="vgr-breakdown-wrap">
         <table class="vgr-breakdown-table">
-          <thead><tr><th scope="col">Metric</th><th scope="col">Miss</th><th scope="col">Hit</th></tr></thead>
+          <thead><tr><th scope="col">Metric</th><th scope="col">First</th><th scope="col">Repeat</th></tr></thead>
           <tbody>${MISS_HIT_ROWS.map(([label, missKey, hitKey, kind]) => `
             <tr class="is-${escapeHtml(kind)}"><th scope="row">${escapeHtml(label)}<small>${escapeHtml(kind)}</small></th><td>${cell(missKey)}</td><td>${cell(hitKey)}</td></tr>
           `).join("")}</tbody>
@@ -254,7 +308,7 @@
   }
 
   function lineChart(runs, metric, percentile) {
-    // A metric may pin a single cache state (the split "E2E miss" / "E2E hit"
+    // A metric may pin a single cache state (the split "E2E first" / "E2E repeat"
     // cards); otherwise both miss and hit are drawn together. seriesIndex keeps
     // the original position in CACHE_SERIES so miss stays a circle and hit stays
     // a diamond even when only one of them is rendered.
@@ -316,7 +370,7 @@
     const marks = seriesPoints.map(({ series, points, seriesIndex }) => points.map((point) => {
       const xx = x(point.run.date);
       const yy = y(point.value);
-      const title = `${point.run.date} · ${series.label} · ${fmt(point.value)} ${metric.unit} · ${measurementVersion(point.run, metric)} · ${point.run.source || ""}`;
+      const title = `${point.run.date} · ${series.label} · ${fmt(point.value)} ${metric.unit} · ${cacheStatus(point.run, metric.measurement === "diagnostic")} · ${measurementVersion(point.run, metric)} · ${point.run.source || ""}`;
       const marker = seriesIndex === 0
         ? `<circle cx="${xx}" cy="${yy}" r="6"><title>${escapeHtml(title)}</title></circle>`
         : `<rect x="${xx - 5.5}" y="${yy - 5.5}" width="11" height="11" transform="rotate(45 ${xx} ${yy})"><title>${escapeHtml(title)}</title></rect>`;
@@ -342,10 +396,10 @@
 
   // ------------------------------------------------------ latency profile --
   const LATENCY_KEYS = [
-    ["e2e_ms_miss", "E2E miss", "canonical"],
-    ["e2e_ms_hit", "E2E hit", "canonical"],
-    ["prefill_ms_miss", "Prefill miss", "stage"],
-    ["decode_ms_miss", "Decode miss", "stage"],
+    ["e2e_ms_miss", "E2E first", "canonical"],
+    ["e2e_ms_hit", "E2E repeat", "canonical"],
+    ["prefill_ms_miss", "Prefill first", "stage"],
+    ["decode_ms_miss", "Decode first", "stage"],
     ["prefill_gpu_compute_ms_miss", "Prefill NPU compute", "npu-compute"],
     ["decode_gpu_compute_ms_miss", "Decode NPU compute", "npu-compute"],
     ["prefill_device_idle_ms_miss", "Prefill device wait", "npu-wait"],
@@ -385,8 +439,8 @@
       return;
     }
     const states = [
-      ["Cold / miss average", "prefill_ms_miss", "decode_ms_miss", "e2e_ms_miss"],
-      ["Warm / hit average", "prefill_ms_hit", "decode_ms_hit", "e2e_ms_hit"],
+      ["First call average", "prefill_ms_miss", "decode_ms_miss", "e2e_ms_miss"],
+      ["Repeat call average", "prefill_ms_hit", "decode_ms_hit", "e2e_ms_hit"],
     ];
     root.innerHTML = `<div class="vgr-beam-profile-grid">${states.map(([label, prefillKey, decodeKey, e2eKey]) => {
       const prefill = latency[prefillKey]?.mean;
@@ -602,7 +656,7 @@
   function renderStageBandA(root, run, frame) {
     const geom = STAGE_GEOM;
     const height = geom.bandATop + STAGE_STATES.length * (geom.bandARowH + geom.bandAGap) + 30;
-    const parts = [`<svg viewBox="0 0 ${geom.width} ${height}" role="img" aria-label="Additive device-time decomposition of end-to-end latency by cache state">`];
+    const parts = [`<svg viewBox="0 0 ${geom.width} ${height}" role="img" aria-label="Additive device-time decomposition of end-to-end latency by call order">`];
     for (const tick of frame.ticks) {
       parts.push(`<line x1="${frame.x(tick).toFixed(2)}" y1="${geom.bandATop - 14}" x2="${frame.x(tick).toFixed(2)}" y2="${height - 30}" class="vgr-grid-line"/>`);
       parts.push(`<text x="${frame.x(tick).toFixed(2)}" y="${geom.bandATop - 20}" text-anchor="end" class="vgr-axis-label">${tick} ms</text>`);
@@ -611,7 +665,7 @@
     STAGE_STATES.forEach((state, index) => {
       const y = geom.bandATop + index * (geom.bandARowH + geom.bandAGap);
       const e2e = stageMean(run, "diagnostic", STAGE_E2E_KEY[state]);
-      parts.push(`<text x="0" y="${y + 18}" class="vgr-stage-strong">${state.toUpperCase()}</text>`);
+      parts.push(`<text x="0" y="${y + 18}" class="vgr-stage-strong">${CALL_LABEL[state].toUpperCase()}</text>`);
       parts.push(`<text x="0" y="${y + 36}" class="vgr-axis-label">E2E ${escapeHtml(fmt(e2e, 2))} ms</text>`);
       let cursor = frame.x(0);
       STAGE_SEGMENTS.forEach(([slot, label, base]) => {
@@ -696,9 +750,9 @@
     const height = geom.titleH + geom.groupGap + 30
       + STAGE_LAYER_ROWS.reduce((sum, [, name]) => sum + geom.rowH + geom.gap + extra[name], 0);
     const plotW = geom.width - geom.labelW - geom.right;
-    const parts = [`<svg viewBox="0 0 ${geom.width} ${height}" role="img" aria-label="${escapeHtml(state)} host and device timeline on one shared axis">`];
+    const parts = [`<svg viewBox="0 0 ${geom.width} ${height}" role="img" aria-label="${escapeHtml(CALL_LABEL[state])} host and device timeline on one shared axis">`];
     parts.push(`<rect x="${geom.labelW}" y="${geom.titleH - 16}" width="${plotW}" height="${height - geom.titleH - 2}" class="vgr-stage-panel" rx="4"/>`);
-    parts.push(`<text x="0" y="${geom.titleH - 20}" class="vgr-stage-strong">${escapeHtml(state.toUpperCase())}</text>`);
+    parts.push(`<text x="0" y="${geom.titleH - 20}" class="vgr-stage-strong">${escapeHtml(CALL_LABEL[state].toUpperCase())}</text>`);
     for (const tick of frame.ticks) {
       parts.push(`<line x1="${frame.x(tick).toFixed(2)}" y1="${geom.titleH - 16}" x2="${frame.x(tick).toFixed(2)}" y2="${height - 20}" class="vgr-grid-line"/>`);
       parts.push(`<text x="${frame.x(tick).toFixed(2)}" y="${geom.titleH - 20}" text-anchor="end" class="vgr-axis-label">${tick} ms</text>`);
@@ -751,7 +805,7 @@
       <h3>Start and end anchors</h3>
       <div class="vgr-breakdown-wrap vgr-stage-anchors">
         <table class="vgr-breakdown-table">
-          <thead><tr><th scope="col">Metric</th><th scope="col">Lane</th><th scope="col">Miss mean</th><th scope="col">Hit mean</th><th scope="col">Start anchor</th><th scope="col">End anchor</th><th scope="col">Engine-side semantics</th></tr></thead>
+          <thead><tr><th scope="col">Metric</th><th scope="col">Lane</th><th scope="col">First mean</th><th scope="col">Repeat mean</th><th scope="col">Start anchor</th><th scope="col">End anchor</th><th scope="col">Engine-side semantics</th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
       </div>
@@ -809,7 +863,9 @@
       html = prs.map((pr) => `<a class="vgr-pr-chip" href="${escapeHtml(pr.url)}" target="_blank" rel="noopener">PR #${escapeHtml(pr.number)} · ${escapeHtml(pr.title)}</a>`).join("");
     } else if (change.initial_baseline) {
       html = '<span class="vgr-muted">No earlier NPU v2 snapshot with git metadata yet; this run establishes the baseline.</span>';
-    } else if (!run.source_meta) {
+      } else if (run.source_meta?.revision_source && !run.source_meta.change_since_previous) {
+        html = '<span class="vgr-muted">Commit comparison unavailable for this installation.</span>';
+      } else if (!run.source_meta) {
       html = '<span class="vgr-muted">This run predates git-metadata capture and has no merged-PR information.</span>';
     } else {
       html = '<span class="vgr-muted">No merged PR was detected for this daily snapshot.</span>';
@@ -857,7 +913,10 @@
 
     const runs = data.runs || [];
     const scenarioMeta = new Map((data.scenarios || []).map((item) => [item.key, item]));
-    const coreMetrics = data.core_metrics || [];
+    // Existing published snapshots may still carry old display labels.
+    const coreMetrics = (data.core_metrics || []).map((metric) => ({
+      ...metric, label: metric.label.replace(/ (miss|hit)$/i, (_, key) => " " + CALL_LABEL[key.toLowerCase()].toLowerCase()),
+    }));
     const diagnosticMetrics = data.diagnostic_metrics || [];
     const percentiles = data.percentiles || ["mean", "p50", "p90", "p95", "p99"];
 
@@ -902,7 +961,7 @@
       const percentile = percentileSelect.value;
       const statLabel = percentile.toUpperCase();
       count.textContent = `${scenarioRuns.length} run${scenarioRuns.length === 1 ? "" : "s"} shown`;
-      missHitTitle.textContent = `Prefill and Decode Miss/Hit breakdown · ${statLabel}`;
+      missHitTitle.textContent = `Prefill and Decode by call order · ${statLabel}`;
       coreTrendsTitle.textContent = `${coreMetrics.length} core metric trends · ${statLabel}`;
       diagnosticTrendsTitle.textContent = `${diagnosticMetrics.length} compute and wait trends · ${statLabel}`;
       renderLatest(latest, selected);
@@ -932,6 +991,11 @@
     if (!hasRoot) return;
     const root = document.getElementById("npu-v2-dashboard");
     try {
+      const embedded = document.getElementById("npu-v2-inline-data");
+      if (embedded) {
+        initDashboard(JSON.parse(embedded.textContent));
+        return;
+      }
       const url = new URL("../npu-vllm-gr-v2-data.json", window.location.href);
       const response = await fetch(url, { cache: "no-store" });
       if (!response.ok) throw new Error(`Failed to load npu-vllm-gr-v2-data.json (${response.status})`);

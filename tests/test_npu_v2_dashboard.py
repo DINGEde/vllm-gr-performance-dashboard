@@ -185,9 +185,9 @@ def test_builder_generates_v2_page_and_payload(tmp_path: Path) -> None:
         "miss", "hit", "miss", "hit", "miss", "hit",
     ]
     assert [item["label"] for item in payload["core_metrics"]] == [
-        "E2E miss", "E2E hit",
-        "Prefill miss", "Prefill hit",
-        "Decode miss", "Decode hit",
+        "E2E first", "E2E repeat",
+        "Prefill first", "Prefill repeat",
+        "Decode first", "Decode repeat",
     ]
     assert {item["key"] for item in payload["diagnostic_metrics"]} == {
         "prefill_gpu_compute_ms", "decode_gpu_compute_ms",
@@ -262,7 +262,7 @@ def test_mkdocs_registers_v2_assets_with_cache_buster() -> None:
     # renderer code under a new query string. Both the renderer script and the
     # stylesheet carry today's cache-buster; bump them together when either one
     # changes.
-    assert "npu-v2-dashboard.js?v=20261216-1" in mkdocs_yml
+    assert "npu-v2-dashboard.js?v=20261217-1" in mkdocs_yml
     assert "npu-v2-dashboard.css?v=20261119-2" in mkdocs_yml
 
 
@@ -327,10 +327,38 @@ vm.runInNewContext(src.replace("  async function boot()",
 const run = JSON.parse(fs.readFileSync(0, "utf8")), root = {};
 ctx.test.renderLatest(root, run);
 assert.match(root.innerHTML, /Decode graph · verified/);
+assert.ok(root.innerHTML.includes("E2E cache · per batch · N/A"));
+assert.ok(root.innerHTML.includes("Diagnostic cache · per request · N/A"));
+assert.doesNotMatch(root.innerHTML, /E2E hit|E2E miss|measured miss/i);
+const cache = {scope:"canonical", status:"verified", verified:true, pairs:4, observed_pairs:4,
+  verified_pairs:4, tokens_per_side:4096, first_cached_tokens:0, repeat_cached_tokens:3584};
+const measured = {...run, prefix_cache:cache, diagnostic_prefix_cache:{...cache,
+  scope:"diagnostic", verified:false, status:"mismatch", verified_pairs:3, detail:"mixed_repeat_rows"}};
+ctx.test.renderLatest(root, measured);
+assert.ok(root.innerHTML.includes("E2E cache · per batch · verified · 4/4 pairs"));
+assert.ok(root.innerHTML.includes("Diagnostic cache · per request · mismatch · 3/4 pairs"));
+ctx.test.renderConfig(root, measured);
+assert.ok(root.innerHTML.includes("repeat 3584/4096 tokens reused (87.50%)"));
+assert.ok(root.innerHTML.includes("mixed_repeat_rows"));
+const zero = {...cache, verified:false, verified_pairs:0, repeat_cached_tokens:0};
+const nativeRun = {...run, config:{runtime:"native-ascend", block_size:128, device_id:"6"},
+  graph:{...run.graph, workers:[{...run.graph.workers[0],prefill_replays:{TND:3, BSND:1, calls:8}}]}};
+ctx.test.renderLatest(root, {...nativeRun, prefix_cache:{...zero, status:"no_reusable_block"}});
+assert.ok(root.innerHTML.includes("no reusable KV block"));
+assert.ok(root.innerHTML.includes("Prefill graph · TND 3 · BSND 1 · 8 calls"));
+ctx.test.renderLatest(root, {...nativeRun, prefix_cache:{...zero, status:"control_zero"}});
+assert.ok(root.innerHTML.includes("reset control · zero reuse"));
+ctx.test.renderConfig(root, nativeRun);
+assert.ok(root.innerHTML.includes("KV block size (tokens)"));
+assert.ok(root.innerHTML.includes("Measured Prefill · worker 0"));
+ctx.test.renderLatest(root, {...run, prefix_cache:{...cache, repeat_cached_tokens:0}});
+assert.ok(root.innerHTML.includes("E2E cache · per batch · N/A"));
 ctx.test.renderConfig(root, run);
 assert.match(root.innerHTML, /16\\/16 replays · 0 fallbacks/);
 ctx.test.renderStageFigure(root, run);
 assert.match(root.innerHTML, /<svg/);
+assert.match(root.innerHTML, />FIRST</);
+assert.match(root.innerHTML, />REPEAT</);
 run.graph.verified = false;
 ctx.test.renderLatest(root, run);
 assert.match(root.innerHTML, /replay mismatch/);
