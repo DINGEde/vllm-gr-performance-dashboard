@@ -21,7 +21,7 @@ EXPECTED = {
     for length in (5120, 10240)
     for suffix in ("", "-b2", "-b4")
 }
-EXPANDED_MATRIX_FROM = "2026-12-18"
+EXPANDED_MATRIX_FROM = "2026-12-17"
 ADDED_SCENARIOS = {
     "bw128-in128",
     "bw128-in128-b2",
