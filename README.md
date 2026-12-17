@@ -36,8 +36,8 @@ vllm-gr daily runs) and are built with `tools/sglang_benchmark/build_sglang_summ
 runner's `step4-e2e-record.json` and `onerec-constrained-e2e.json`. The runner sets
 `SGLANG_ENABLE_BEAM_DECODE_GRAPH=1` and `SGLANG_ENABLE_BEAM_TRIE_SELECTION_GRAPH=1`: with sglang's
 default eager beam decode the batch-1 hit carries a ~174 ms floor regardless of input length. They
-join the same dashboard payload and render as their own series (teal, dashed) on the E2E trend
-charts; they are not part of the vllm-gr Model Runner picker, the run history or the stage
+join the same dashboard payload and render as their own series (rose, dashed, square markers,
+labelled values) on the E2E trend charts; they are not part of the vllm-gr Model Runner picker, the run history or the stage
 diagnostics.
 
 ## Deploy your own copy

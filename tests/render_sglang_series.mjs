@@ -112,6 +112,16 @@ check("chart produced", chart.startsWith("<svg"));
 check("sglang legend shown", chart.includes("sglang · trie-constrained beam"));
 check("sglang series styled", chart.includes("is-sglang"));
 check("sglang marker carries the sglang version", chart.includes("sglang 1.0.1.dev20261215"));
+check(
+  "sglang point uses a square marker",
+  chart.includes('<g class="vgr-point is-sglang"><rect '),
+  chart.includes('<g class="vgr-point is-sglang"><rect ') ? "" : "sglang point is still a circle",
+);
+check(
+  "sglang value label drawn",
+  chart.includes('class="vgr-value-label is-sglang">140.0<'),
+  chart.includes('class="vgr-value-label is-sglang">140.0<') ? "" : "sglang value label missing",
+);
 const titles = [...chart.matchAll(/<title>([^<]*)<\/title>/g)].map((match) => match[1]);
 check("vllm-gr point keeps its own value", titles.some((title) => title.includes("vLLM 0.34.0") && title.includes("120.0 ms")), titles.join(" | "));
 check("sglang point keeps its own value", titles.some((title) => title.includes("sglang 1.0.1") && title.includes("140.0 ms")), titles.join(" | "));
@@ -130,6 +140,15 @@ check(
   segments.every((match) => match[6].includes("sglang") === match[5].includes("is-sglang")),
   segments.map((match) => match[6]).join(" | "),
 );
+
+console.log("\n=== sglang values remain labeled among several scenarios ===");
+const other = vllmRun("2026-12-16", 60);
+other.scenario = { ...other.scenario, key: "bw128-in512", name: "RecIF video · beam-128 · input-512 · offline-c1" };
+const mixed = trend.lineChart([
+  vllmRun("2026-12-16", 120), other,
+  sglangRun("2026-12-15", 138, 175), sglangRun("2026-12-16", 140, 175),
+], "e2el", "mean", META);
+check("sglang labels still drawn when several scenario keys are present", mixed.includes('class="vgr-value-label is-sglang">140.0<'));
 
 console.log("\n=== dashboard wiring ===");
 const data = {

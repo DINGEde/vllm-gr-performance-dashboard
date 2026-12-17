@@ -350,11 +350,14 @@
       const versionLabel = version ? `vLLM ${version}` : sglangVersion ? `sglang ${sglangVersion}` : "Version unrecorded";
       const title = [point.run.run.date, point.run.scenario.name, versionLabel,
         pipelineLabel(point.run), sourceLabel(point.run), metricSeriesVersion(point.run, meta.measurement), `${fmt(point.value)} ${meta.unit}`].join(" · ");
-      const marker = release
-        ? `<polygon points="${xx},${yy - 9} ${xx + 9},${yy} ${xx},${yy + 9} ${xx - 9},${yy}"><title>${escapeHtml(title)}</title></polygon>`
-        : `<circle cx="${xx}" cy="${yy}" r="5"><title>${escapeHtml(title)}</title></circle>`;
-      const valueLabel = showValueLabels && labeledDates.has(point.run.run.date)
-        ? `<text x="${xx}" y="${yy + (release ? -14 : 22)}" text-anchor="middle" class="vgr-value-label">${escapeHtml(fmt(point.value))}</text>`
+      const sglang = isSglang(point.run);
+      const marker = sglang
+        ? `<rect x="${xx - 6}" y="${yy - 6}" width="12" height="12" rx="2"><title>${escapeHtml(title)}</title></rect>`
+        : release
+          ? `<polygon points="${xx},${yy - 9} ${xx + 9},${yy} ${xx},${yy + 9} ${xx - 9},${yy}"><title>${escapeHtml(title)}</title></polygon>`
+          : `<circle cx="${xx}" cy="${yy}" r="5"><title>${escapeHtml(title)}</title></circle>`;
+      const valueLabel = (sglang || (showValueLabels && labeledDates.has(point.run.run.date)))
+        ? `<text x="${xx}" y="${yy + (sglang || release ? -14 : 22)}" text-anchor="middle" class="vgr-value-label${sglang ? " is-sglang" : ""}">${escapeHtml(fmt(point.value))}</text>`
         : "";
       return `<g class="vgr-point${seriesStyle(point.run)}">${marker}${valueLabel}</g>`;
     }).join("")).join("");
