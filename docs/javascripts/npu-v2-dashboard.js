@@ -1,9 +1,10 @@
 (function () {
   // ------------------------------------------------------ device toggle ----
-  // Two-button GPU / NPU switch injected on the NPU page only (this page is the
-  // former "v2" dashboard, now the canonical NPU page). The GPU page renders the
-  // same two-button toggle from npu-dashboard.js, so the two dashboards never
-  // overwrite one another. The legacy NPU page is hidden from navigation.
+  // Three-button dashboard switch injected on the NPU page only (this page is
+  // the former "v2" dashboard, now the canonical NPU page). The GPU page
+  // renders the same three-button toggle from npu-dashboard.js, and the sglang
+  // vs vllm-gr page renders it from sglang-vs-vllm-gr.js, so the dashboards
+  // never overwrite one another. The legacy NPU page is hidden from navigation.
   function siblingPageUrl(name) {
     const path = window.location.pathname;
     if (/\/[^/]*\.html$/i.test(path)) return name + ".html";
@@ -16,13 +17,14 @@
     const buttons = [
       ["gpu", "vllm-gr", "GPU"],
       ["npu", "npu-vllm-gr-v2", "NPU"],
+      ["sglang", "sglang-vs-vllm-gr", "sglang"],
     ].map(
       ([device, page, label]) =>
         `<button type="button" class="npu-device-btn${device === "npu" ? " is-active" : ""}" data-page="${page}">${label}</button>`
     ).join("");
     root.insertAdjacentHTML(
       "afterbegin",
-      `<div class="npu-device-toggle" role="group" aria-label="Device">${buttons}</div>`
+      `<div class="npu-device-toggle" role="group" aria-label="Dashboard">${buttons}</div>`
     );
     root.querySelectorAll(".npu-device-btn").forEach((button) => {
       button.addEventListener("click", () => {

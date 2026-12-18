@@ -1,4 +1,37 @@
 (function () {
+  // --------------------------------------------------- dashboard toggle ----
+  // Three-button dashboard switch rendered on this page too, so the comparison
+  // page is always reachable from the GPU / NPU dashboards' own switch.
+  function siblingPageUrl(name) {
+    const path = window.location.pathname;
+    if (/\/[^/]*\.html$/i.test(path)) return name + ".html";
+    return "../" + name + "/";
+  }
+
+  function injectDashboardToggle() {
+    const root = document.getElementById("sglang-vs-vllm-gr-dashboard");
+    if (!root || root.querySelector(".npu-device-toggle")) return;
+    const buttons = [
+      ["gpu", "vllm-gr", "GPU"],
+      ["npu", "npu-vllm-gr-v2", "NPU"],
+      ["sglang", "sglang-vs-vllm-gr", "sglang"],
+    ].map(
+      ([key, page, label]) =>
+        `<button type="button" class="npu-device-btn${key === "sglang" ? " is-active" : ""}" data-page="${page}">${label}</button>`
+    ).join("");
+    root.insertAdjacentHTML(
+      "afterbegin",
+      `<div class="npu-device-toggle" role="group" aria-label="Dashboard">${buttons}</div>`
+    );
+    root.querySelectorAll(".npu-device-btn").forEach((button) => {
+      button.addEventListener("click", () => {
+        const page = button.getAttribute("data-page");
+        if (page === "sglang-vs-vllm-gr") return;
+        window.location.href = siblingPageUrl(page);
+      });
+    });
+  }
+
   function escapeHtml(value) {
     return String(value ?? "")
       .replace(/&/g, "&amp;")
@@ -138,6 +171,11 @@
     }
   }
 
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
-  else boot();
+  function start() {
+    injectDashboardToggle();
+    boot();
+  }
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+  else start();
 })();

@@ -1,13 +1,16 @@
 (function () {
   // ------------------------------------------------------ device toggle ----
-  // Pure text GPU / NPU switch. Injected at runtime on the GPU page so the
-  // generated .md pages never need to be modified. "NPU" now points at the v2
-  // NPU page (npu-vllm-gr-v2); the legacy NPU page is hidden. The v2 NPU page
-  // renders the same two-button toggle from npu-v2-dashboard.js (its own file),
-  // so the two pages stay independent.
+  // Pure text dashboard switch. Injected at runtime on the GPU page so the
+  // generated .md pages never need to be modified. "NPU" points at the v2 NPU
+  // page (npu-vllm-gr-v2); the legacy NPU page is hidden. "sglang" opens the
+  // sglang vs vllm-gr comparison page. The v2 NPU page renders the same
+  // three-button toggle from npu-v2-dashboard.js (its own file), and the
+  // comparison page renders it from sglang-vs-vllm-gr.js, so the pages stay
+  // independent.
   const DEVICE_PAGES = [
     { key: "gpu", label: "GPU", page: "vllm-gr" },
     { key: "npu", label: "NPU", page: "npu-vllm-gr-v2" },
+    { key: "sglang", label: "sglang", page: "sglang-vs-vllm-gr" },
   ];
   const INJECT_ROOTS = { gpu: "vgr-dashboard", npu: "npu-dashboard" };
 
@@ -22,7 +25,7 @@
       ({ key, label }) =>
         `<button type="button" class="npu-device-btn${key === active ? " is-active" : ""}" data-page="${key}">${label}</button>`
     ).join("");
-    return `<div class="npu-device-toggle" role="group" aria-label="Device">${buttons}</div>`;
+    return `<div class="npu-device-toggle" role="group" aria-label="Dashboard">${buttons}</div>`;
   }
 
   function injectDeviceToggle() {
