@@ -1,10 +1,78 @@
 # Run the NPU V2 dashboard with native Ascend
 
-Run the V2 runner on the **host** after validating the OneRec graph example
-in the all2 container. The current reference is GR 22700435 on Ascend 910B1.
-The separate legacy NPU runner is unchanged.
+Run these scripts on the **host** after validating the OneRec graph example
+in the all2 container on Ascend 910B1. Use `npu_v2_daily_main.sh` to track
+vllm-gr main and `npu_v2_daily_runner.sh` to test the installed GR revision.
 
-## Local validation
+## Track vllm-gr main
+
+The former standalone `npu_v2_daily_main_v3.sh` is now
+`tools/daily_benchmark/npu_v2_daily_main.sh`. It finds the dashboard checkout
+relative to its own location. Set `DASHBOARD_DIR` to override it.
+The host needs Bash, Git, Docker, Python 3, `flock` and `sha256sum`. Run as
+the user who owns the dashboard checkout and the GR mirror.
+
+By default `PROJECT_DIR` points to the dedicated bare repository
+`/home/wangwei/vllm-gr/vllm-gr-benchmark.git`. Reuse it if it exists.
+For a new installation, create it once with access to the full main history.
+
+```bash
+export PROJECT_DIR=/home/wangwei/vllm-gr/vllm-gr-benchmark.git
+git clone --bare --single-branch --branch main https://github.com/vllm-project/vllm-gr.git "$PROJECT_DIR"
+```
+
+Use the following commands independently from the dashboard root. The
+examples use card 6 and container `vllm-gr-native-a2-all2`. Override
+`CONTAINER_NAME`, `MODEL_PATH`, `CATALOG` and `PROMPT` as needed. Model and
+catalog paths must be visible inside the container.
+
+```bash
+bash tools/daily_benchmark/npu_v2_daily_main.sh check
+NPU_DEVICE_ID=6 bash tools/daily_benchmark/npu_v2_daily_main.sh smoke
+NPU_DEVICE_ID=6 bash tools/daily_benchmark/npu_v2_daily_main.sh matrix
+```
+
+| Mode | Work | Publication |
+| --- | --- | --- |
+| `check` (default) | Fetch main and check build inputs and Python dependencies without using a card | None |
+| `smoke` | Run `4:256:1024` with 16 requests, two warmup pairs and four diagnostic pairs | Local only |
+| `matrix` | Run all 30 scenarios on one GR commit | Local only |
+| `daily` | Update dashboard main and run all 30 scenarios with the standard settings | Commit and push after validation |
+
+All modes fetch GR into `refs/remotes/origin/main`. Set `GR_BENCH_SHA` to a
+full 40-character commit reachable from that ref for a manual rerun.
+Leave it unset in cron. The launcher checks the selected source against
+`/opt/ascend-build/gr.manual.revision` and verifies the requirements chain
+from `npu.txt` through `cpu.txt` to `common.txt` in `/opt/venv`. An unreviewed
+native build change or a dependency mismatch stops the run before publication.
+Review the diff and update the installation as needed before retrying.
+
+For measurements, the launcher extracts the selected Git archive into a
+temporary container directory, verifies the imported GR path and leaves
+`/opt/vllm-gr` intact. The raw result records the measured `source.git_sha`
+and the installation's `source.installed_gr_sha`. Logs and results remain
+under the printed host directory even if validation fails.
+
+### Schedule publication
+
+Use a clean dashboard `main` tracking `origin/main` with noninteractive Git
+access. Run `daily` with the standard settings in a clean shell. It requires
+100 requests, four warmup pairs, diagnostics for all batches, three generated
+steps and graph execution. Stage, graph and prefix-cache validation must pass
+for all 30 scenarios before publication.
+
+```bash
+NPU_DEVICE_ID=6 bash tools/daily_benchmark/npu_v2_daily_main.sh daily
+```
+
+Replace any previous benchmark entry for the same job when switching to the
+repository launcher. The per-user lock also covers the standalone V3 launcher.
+
+```cron
+0 3 * * * cd /home/wangwei/vllm-gr/vllm-gr-performance-dashboard && NPU_DEVICE_ID=6 bash tools/daily_benchmark/npu_v2_daily_main.sh daily >> /tmp/npu_v2_daily_runner.log 2>&1
+```
+
+## Local validation of the installed GR revision
 
 Choose an allocated card. The commands below use card 6. Keep the model,
 constraint catalog and prompt used for the OneRec graph check.
@@ -26,7 +94,7 @@ and benchmark log per scenario. No Git checkout is required for local runs.
 An incomplete probe returns a failure status and leaves the available
 measurements in this directory. Local runs never update the production snapshot.
 
-## Runtime and provenance
+### Installed runner runtime and provenance
 
 - The runner sources `/opt/gr-env.sh`, uses `/opt/venv/bin/python` and
   imports the installed `/opt/vllm-gr` archive. The xLLM operator path is
@@ -38,8 +106,8 @@ measurements in this directory. Local runs never update the production snapshot.
   This checks the runner, beam execution and graph code. Other local edits
   may still affect the result. Keep a separate clean installation for daily runs.
 - The host GR checkout supplies Git metadata. Pulling it alone leaves the
-  installed GR version unchanged. To measure a new commit, update or rebuild
-  the container and rerun the environment and OneRec checks. The first
+  installed GR version unchanged. Use the main launcher above for compatible
+  source updates, or rebuild the container and rerun the checks. The first
   native snapshot starts a separate PR comparison series.
 - EngineCore runs in process for the post-canonical event hooks. Public
   prefix counters are enabled. This measurement version has its own trend
@@ -56,8 +124,10 @@ independent replay counts. Large prompts may have fewer replays than calls.
 There are four diagnostic batch pairs. Prefill and Decode event intervals
 are collected only in this pass. Device idle is a residual inside each span.
 
-The historical raw keys `miss` and `hit` identify call order. The dashboard
-uses First and Repeat. Reset and metric reads are outside E2E timing.
+The historical raw keys `miss` and `hit` identify call order. Gray dashed
+lines show unverified historical calls. The dashboard labels verified results
+MISS and HIT and shows NA when HIT is unavailable. Reset and metric reads
+are outside E2E timing.
 Canonical measurements use deltas in public engine token counters per batch.
 Diagnostics use the Prefill schedule per request. A verified batch may still
 include a row without reuse. The token ratio measures the fraction of prompt
@@ -74,7 +144,7 @@ tokens reused across observed pairs.
   violation is a `mismatch`. Inspect raw `prefix_cache.samples` and
   `diagnostic.prefix_cache.samples` to find the affected pair.
 
-## Daily publication after review
+## Publication with the installed revision
 
 To run all 30 scenarios locally in a clean shell, set `NPU_DEVICE_ID`
 and `PUSH_DASHBOARD=0` before invoking the runner. Default settings use 100 requests,
@@ -90,6 +160,6 @@ daily configuration and successful validation before copying results into
 the checkout, committing the raw JSON and snapshot, and pushing main.
 The legacy runner and its archive remain separate.
 
-Run `python -m pytest tests/test_run_offline_benchmark_npu.py tests/test_npu_v2_dashboard.py`
+Run `python -m pytest tests/test_run_offline_benchmark_npu.py tests/test_npu_v2_dashboard.py tests/test_npu_v2_daily_main.py`
 in the dashboard checkout for CPU and frontend regressions. Validate actual
 timing, prefix counters and graph replay on the target NPU as well.
