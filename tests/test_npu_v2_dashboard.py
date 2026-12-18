@@ -262,8 +262,8 @@ def test_mkdocs_registers_v2_assets_with_cache_buster() -> None:
     # renderer code under a new query string. Both the renderer script and the
     # stylesheet carry today's cache-buster; bump them together when either one
     # changes.
-    assert "npu-v2-dashboard.js?v=20261217-2" in mkdocs_yml
-    assert "npu-v2-dashboard.css?v=20261217-2" in mkdocs_yml
+    assert "npu-v2-dashboard.js?v=20261218-1" in mkdocs_yml
+    assert "npu-v2-dashboard.css?v=20261218-1" in mkdocs_yml
 
 
 @pytest.mark.cpu_test
@@ -324,13 +324,17 @@ const doc = { readyState: "loading", addEventListener() {} };
 const ctx = { document: doc };
 vm.runInNewContext(src.replace("  async function boot()",
     "  globalThis.test = {renderLatest, renderConfig, renderStageFigure, lineChart, " +
-    "renderMissHitBreakdown, renderLatencyGrid, renderBeamProfile, renderTrendGrid}; async function boot()"), ctx);
+    "renderMissHitBreakdown, renderLatencyGrid, renderBeamProfile, renderTrendGrid, renderRunHistory}; async function boot()"), ctx);
 const run = JSON.parse(fs.readFileSync(0, "utf8")), root = {};
 ctx.test.renderLatest(root, run);
 assert.match(root.innerHTML, /Decode graph · verified/);
 assert.ok(root.innerHTML.includes("E2E cache · per batch · N/A"));
 assert.ok(root.innerHTML.includes("Diagnostic cache · per request · N/A"));
-assert.doesNotMatch(root.innerHTML, /E2E hit|E2E miss|measured miss/i);
+function assertNA(metric) {
+  assert.ok(root.innerHTML.includes("Avg " + metric + "</p><strong>NA</strong>"), metric);
+}
+assertNA("E2E HIT");
+assertNA("E2E MISS");
 const cache = {scope:"canonical", status:"verified", verified:true, pairs:4, observed_pairs:4,
   verified_pairs:4, tokens_per_side:4096, first_cached_tokens:0, repeat_cached_tokens:3584};
 const measured = {...run, prefix_cache:cache, diagnostic_prefix_cache:{...cache,
@@ -340,9 +344,11 @@ assert.ok(root.innerHTML.includes("E2E cache · per batch · verified · 4/4 pai
 assert.ok(root.innerHTML.includes("Diagnostic cache · per request · mismatch · 3/4 pairs"));
 assert.match(root.innerHTML, /E2E MISS/);
 assert.match(root.innerHTML, /E2E HIT/);
-assert.doesNotMatch(root.innerHTML, /(Prefill|Decode) (HIT|MISS)/);
+assertNA("Prefill HIT");
+assertNA("Decode HIT");
+assert.ok(root.innerHTML.includes("E2E HIT</p><strong>42.00 "));
 ctx.test.renderStageFigure(root, measured);
-assert.match(root.innerHTML, />REPEAT</);
+assert.match(root.innerHTML, /MISS . HIT · NA/);
 const good = {...measured, diagnostic_prefix_cache:{...cache, scope:"diagnostic"}};
 for (const render of [ctx.test.renderLatest, ctx.test.renderLatencyGrid]) {
   render(root, good);
@@ -360,7 +366,7 @@ assert.match(root.innerHTML, /HIT average/);
 for (const bad of [{scope:"diagnostic"}, {observed_pairs:3}, {verified_pairs:3},
                    {first_cached_tokens:1}, {repeat_cached_tokens:4096}, {verified:false}]) {
   ctx.test.renderLatest(root, {...good, prefix_cache:{...cache, ...bad}});
-  assert.doesNotMatch(root.innerHTML, /E2E (MISS|HIT)/);
+  assertNA("E2E HIT");
   assert.match(root.innerHTML, /Decode HIT/);
 }
 ctx.test.renderConfig(root, measured);
@@ -371,18 +377,37 @@ const nativeRun = {...run, config:{runtime:"native-ascend", block_size:128, devi
   graph:{...run.graph, workers:[{...run.graph.workers[0],prefill_replays:{TND:3, BSND:1, calls:8}}]}};
 ctx.test.renderLatest(root, {...nativeRun, prefix_cache:{...zero, status:"no_reusable_block"}});
 assert.ok(root.innerHTML.includes("no reusable KV block"));
-assert.match(root.innerHTML, /E2E MISS 1/);
-assert.match(root.innerHTML, /E2E MISS 2/);
-assert.doesNotMatch(root.innerHTML, /E2E HIT/);
+assert.match(root.innerHTML, /E2E MISS<.p><strong>100.0 /);
+assertNA("E2E HIT");
+assert.doesNotMatch(root.innerHTML, /MISS [12]|NA ms|42.00/);
 assert.ok(root.innerHTML.includes("Prefill graph · TND 3 · BSND 1 · 8 calls"));
 ctx.test.renderLatest(root, {...nativeRun, prefix_cache:{...zero, status:"control_zero"}});
 assert.ok(root.innerHTML.includes("reset control · zero reuse"));
-assert.doesNotMatch(root.innerHTML, /E2E HIT/);
+assertNA("E2E HIT");
 const short = {...run, prefix_cache:{...zero, status:"no_reusable_block"},
   diagnostic_prefix_cache:{...zero, scope:"diagnostic", status:"no_reusable_block"}};
+const before = JSON.stringify(short);
+ctx.test.renderLatest(root, short);
+for (const metric of ["E2E", "Prefill", "Decode"]) assertNA(metric + " HIT");
+ctx.test.renderLatencyGrid(root, short);
+assert.equal((root.innerHTML.match(/>NA</g) || []).length, 3);
+assert.doesNotMatch(root.innerHTML, /42.00|NA ms/);
+ctx.test.renderMissHitBreakdown(root, short, "mean");
+assert.match(root.innerHTML, />MISS<.*>HIT</);
+assert.equal((root.innerHTML.match(/>NA</g) || []).length, 8);
+ctx.test.renderBeamProfile(root, short);
+assert.match(root.innerHTML, /HIT average<.strong><span>NA</);
+assert.doesNotMatch(root.innerHTML, /42.00/);
 ctx.test.renderStageFigure(root, short);
-assert.match(root.innerHTML, />MISS 2</);
-assert.doesNotMatch(root.innerHTML, />HIT/);
+assert.match(root.innerHTML, />MISS</);
+assert.match(root.innerHTML, /HIT · NA/);
+assert.doesNotMatch(root.innerHTML, /HIT host and device|42.000|MISS [12]|NaN/);
+assert.equal((root.innerHTML.match(/<svg/g) || []).length, 2);
+const list = {querySelectorAll(){return []}};
+ctx.test.renderRunHistory(list, [{...short, scenario:{}}], null, () => {});
+assert.ok(list.innerHTML.includes("HIT · NA"));
+assert.ok(list.innerHTML.includes("MISS · 100.0 ms"));
+assert.equal(JSON.stringify(short), before);
 const repeat = {measurement:"canonical", cache_state:"hit", key:"e2e_ms", label:"E2E repeat", unit:"ms"};
 ctx.test.renderTrendGrid(root, [{...run, date:"2026-12-15"}, good], "mean", [repeat]);
 assert.match(root.innerHTML, /<strong>E2E HIT</);
@@ -390,11 +415,19 @@ assert.ok(root.innerHTML.includes("2026-12-15 · Repeat (unverified)"));
 assert.ok(root.innerHTML.includes(good.date + " · HIT · "));
 assert.doesNotMatch(root.innerHTML, /class="vgr-trend-line [^>]*><title>/);
 ctx.test.renderTrendGrid(root, [short], "mean", [{...repeat, label:"E2E HIT"}]);
-assert.match(root.innerHTML, /<strong>E2E MISS 2</);
-assert.doesNotMatch(root.innerHTML, /E2E HIT/);
+assert.match(root.innerHTML, /<strong>E2E HIT</);
+assert.match(root.innerHTML, />NA</);
+assert.doesNotMatch(root.innerHTML, /<svg|42.00|MISS 2/);
 ctx.test.renderTrendGrid(root, [run], "mean", [{...repeat, label:"E2E HIT"}]);
-assert.ok(root.innerHTML.includes("E2E Repeat (unverified)"));
-assert.doesNotMatch(root.innerHTML, /E2E HIT/);
+assert.match(root.innerHTML, /<strong>E2E HIT</);
+assert.match(root.innerHTML, />NA</);
+assert.ok(root.innerHTML.includes("Repeat (unverified)"));
+for (const stat of ["mean", "p50", "p90", "p95", "p99"]) {
+  const chart = ctx.test.lineChart([{...good, date:"2026-12-14"}, {...short, date:"2026-12-15"}, good],
+    repeat, stat);
+  assert.doesNotMatch(chart, /2026-12-15 · HIT|class="vgr-trend-line [^>]*><title>/);
+  assert.ok(chart.includes("2026-12-14 · HIT"));
+}
 ctx.test.renderConfig(root, nativeRun);
 assert.ok(root.innerHTML.includes("KV block size (tokens)"));
 assert.ok(root.innerHTML.includes("Measured Prefill · worker 0"));
@@ -403,9 +436,8 @@ assert.ok(root.innerHTML.includes("E2E cache · per batch · N/A"));
 ctx.test.renderConfig(root, run);
 assert.match(root.innerHTML, /16\\/16 replays · 0 fallbacks/);
 ctx.test.renderStageFigure(root, run);
-assert.match(root.innerHTML, /<svg/);
-assert.match(root.innerHTML, />FIRST</);
-assert.match(root.innerHTML, />REPEAT</);
+assert.doesNotMatch(root.innerHTML, /<svg/);
+assert.match(root.innerHTML, /MISS . HIT · NA/);
 run.graph.verified = false;
 ctx.test.renderLatest(root, run);
 assert.match(root.innerHTML, /replay mismatch/);
@@ -417,7 +449,7 @@ assert.doesNotMatch(root.innerHTML, /0 fallbacks|verified/);
 gap.graph.unavailable = "<example>";
 ctx.test.renderConfig(root, gap);
 assert.match(root.innerHTML, /&lt;example&gt;/);
-const chart = ctx.test.lineChart([{...run, date: "2026-12-14"}, gap, run],
+const chart = ctx.test.lineChart([{...good, date: "2026-12-14"}, gap, good],
   {measurement: "diagnostic", cache_state: "miss", key: "decode_ms", label: "Decode", unit: "ms"}, "mean");
 assert.doesNotMatch(chart, /class="vgr-trend-line [^>]*><title>/);
 assert.match(chart, /12-15/);

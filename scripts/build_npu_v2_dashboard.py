@@ -99,7 +99,7 @@ def build_payload_v2(runs: list[dict[str, Any]], today: date) -> dict[str, Any]:
 def dashboard_markdown(has_runs: bool) -> str:
     intro = (
         "Daily offline beam-search performance on Ascend `910B1`. "
-        "MISS means zero prefix tokens reused. HIT means measured prefix reuse. "
+        "MISS uses the first call after a reset. HIT requires measured prefix reuse. NA means no verified measurement. "
         "E2E checks each batch. Prefill and Decode use a separate per-request check."
     )
     if not has_runs:
@@ -137,7 +137,7 @@ def dashboard_markdown(has_runs: bool) -> str:
             '    <div id="npu-v2-miss-hit-breakdown" aria-live="polite"></div>',
             "  </section>",
             '  <section class="vgr-section">',
-            '    <div class="vgr-section-head"><div><p class="vgr-kicker">Established metrics</p><h2 id="npu-v2-core-trends-title">Core performance history</h2></div><p>Hollow gray points show unverified calls. Dashed lines mark changes in measurement or sampling.</p></div>',
+            '    <div class="vgr-section-head"><div><p class="vgr-kicker">Established metrics</p><h2 id="npu-v2-core-trends-title">Core performance history</h2></div><p>Expand call history to inspect older runs without cache evidence. Dashed lines mark changes in measurement or sampling.</p></div>',
             '    <div class="vgr-trend-grid" id="npu-v2-core-trend-grid" aria-live="polite"></div>',
             "  </section>",
             '  <section class="vgr-section">',
@@ -164,7 +164,7 @@ def _methodology() -> str:
         '<p><strong>Stage timing</strong> uses compute-stream events after the canonical run. Ascend V2 records Prefill and every Decode execute and sample window. The compute windows include preparation, model forward or replay and candidate selection. Device wait is the residual within each span. It cannot measure hardware utilization. Host overhead is the time outside both spans, including synchronization and transfers.</p>'
         '<p><strong>Host timing</strong> measures dispatch to Prefill entry and host return from Prefill sample. CPU lead is an estimate. Asynchronous device work can finish later.</p>'
         '<p><strong>Decode graph</strong> compares per-worker counters after warmup and before diagnostics. Verification requires the requested shapes, every expected Decode replay and zero additional fallbacks on every worker. Native Prefill reports TND and BSND replay counts separately over the same calls. Prefill may run eagerly. Missing counters are shown as unavailable.</p>'
-        '<p><strong>Prefix cache</strong> compares a call after cache reset with the same batch repeated. MISS and HIT require zero reuse on the first call and positive reuse on every repeat. E2E uses batch counters, so a HIT can include individual misses. Stage diagnostics check each request during Prefill. Reuse percentages count tokens across complete pairs. A prompt must keep its last token for Prefill. With no reusable KV block or a reset before both calls, two measured misses appear as MISS 1 and MISS 2. First and Repeat show call order when cache evidence is missing or inconsistent. Latencies include all calls.</p>'
+        '<p><strong>Prefix cache</strong> compares the first call after a cache reset (MISS) with a repeat of the same batch. HIT requires measured reuse on every repeat. E2E checks batch counters, so a HIT can include individual misses. Prefill and Decode use a separate per-request check. When both calls reuse zero tokens, only the first call contributes to MISS. HIT shows NA and the trend has a gap. Missing or inconsistent evidence also produces NA. Unverified call history is available separately.</p>'
         '<p><strong>Daily trend</strong> keeps one run per scenario and calendar day for 30 days. Gaps indicate missing observations.</p>'
     )
 

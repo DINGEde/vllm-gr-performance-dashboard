@@ -59,7 +59,7 @@
     return `<div class="vgr-kpi"><p>${escapeHtml(label)}</p><strong>${escapeHtml(value)}${suffix ? ` <small>${escapeHtml(suffix)}</small>` : ""}</strong>${hint ? `<span>${escapeHtml(hint)}</span>` : ""}</div>`;
   }
 
-  function cachedDistributions(run, measurement, name) {
+  function rawDistribution(run, measurement, name) {
     const source =
       measurement === "canonical"
         ? run.distributions
@@ -67,14 +67,14 @@
     return source?.[name] || {};
   }
 
-  // metric = { key, label, unit, measurement }. cacheState = "miss" | "hit".
-  function metricValue(run, metric, cacheState, percentile) {
-    const name = `${metric.key}_${cacheState}`;
-    return number(cachedDistributions(run, metric.measurement, name)[percentile]);
+  function cachedDistributions(run, measurement, name) {
+    const state = name.endsWith("_hit") ? "hit" : "miss";
+    if (!cacheStates(run, measurement !== "canonical").includes(state)) return {};
+    return rawDistribution(run, measurement, name);
   }
 
-  function distMean(run, measurement, name) {
-    return number(cachedDistributions(run, measurement, name).mean);
+  function latencyText(value) {
+    return number(value) === null ? "NA" : `${fmt(value)} ms`;
   }
 
   // A dashed segment indicates a change in measurement or sampling.
@@ -88,20 +88,21 @@
   // The raw.v2 suffixes identify the two calls. Verify each pass separately
   // before treating the second call as a prefix-cache hit.
   const CACHE_STATES = ["miss", "hit"];
-  const VERIFIED = { miss: "MISS", hit: "HIT" };
-  const ZERO_REUSE = { miss: "MISS 1", hit: "MISS 2" };
-  const CALL_ORDER = { miss: "First", hit: "Repeat" };
+  const CACHE_LABELS = { miss: "MISS", hit: "HIT" };
+  const CALL_LABELS = { miss: "First", hit: "Repeat" };
+  const MISS_ONLY = ["miss"];
+  const UNVERIFIED = [];
 
-  function cacheLabels(run, diagnostic = false) {
+  function cacheStates(run, diagnostic = false) {
     const info = diagnostic ? run.diagnostic_prefix_cache : run.prefix_cache;
     if (info?.scope !== (diagnostic ? "diagnostic" : "canonical")
         || !Number.isInteger(info.pairs) || info.pairs <= 0 || info.observed_pairs !== info.pairs
-        || !(info.tokens_per_side > 0) || info.first_cached_tokens !== 0) return CALL_ORDER;
+        || !(info.tokens_per_side > 0) || info.first_cached_tokens !== 0) return UNVERIFIED;
     if (info.status === "verified" && info.verified === true && info.verified_pairs === info.pairs
-        && info.repeat_cached_tokens > 0 && info.repeat_cached_tokens < info.tokens_per_side) return VERIFIED;
+        && info.repeat_cached_tokens > 0 && info.repeat_cached_tokens < info.tokens_per_side) return CACHE_STATES;
     if (["no_reusable_block", "control_zero"].includes(info.status)
-        && info.repeat_cached_tokens === 0) return ZERO_REUSE;
-    return CALL_ORDER;
+        && info.repeat_cached_tokens === 0) return MISS_ONLY;
+    return UNVERIFIED;
   }
 
   function cacheStatus(run, diagnostic = false) {
@@ -109,13 +110,13 @@
     const label = diagnostic ? "Diagnostic cache · per request" : "E2E cache · per batch";
     if (!info || info.scope !== (diagnostic ? "diagnostic" : "canonical")) return label + " · N/A";
     const count = info.pairs ? ` · ${info.verified_pairs}/${info.pairs} pairs` : "";
-    const labels = cacheLabels(run, diagnostic);
-    if (labels === ZERO_REUSE) {
+    const states = cacheStates(run, diagnostic);
+    if (states === MISS_ONLY) {
       const reason = info.status === "control_zero" ? "reset control · zero reuse" : "no reusable KV block";
-      return label + " · " + reason + " · HIT unavailable";
+      return label + " · " + reason + " · 0% reuse · HIT NA";
     }
     if (info.status === "mismatch") return label + " · mismatch" + count;
-    if (labels !== VERIFIED) return label + " · N/A" + count;
+    if (states === UNVERIFIED) return label + " · N/A" + count;
     const share = (100 * info.repeat_cached_tokens / info.tokens_per_side).toFixed(2);
     return label + " · verified" + count + ` · ${share}% repeat tokens reused`;
   }
@@ -167,8 +168,8 @@
     const kpis = CORE_LATENCIES.map(([key, label, measurement]) => {
       const dist = cachedDistributions(run, measurement, key);
       const scope = measurement === "canonical" ? "offline batch" : "diagnostic sample";
-      const hint = dist.mean == null ? "not collected" : `P50 ${fmt(dist.p50)} ms · P90 ${fmt(dist.p90)} ms · ${scope}`;
-      return kpi(`Avg ${latencyLabel(run, key, label, measurement)}`, fmt(dist.mean), dist.mean == null ? "" : "ms", hint);
+      const hint = dist.mean == null ? "" : `P50 ${latencyText(dist.p50)} · P90 ${latencyText(dist.p90)} · ${scope}`;
+      return kpi(`Avg ${latencyLabel(key, label)}`, dist.mean == null ? "NA" : fmt(dist.mean), dist.mean == null ? "" : "ms", hint);
     }).join("");
     const tags = [
       `<span>batch ${escapeHtml(scenario.batch_size ?? "?")}</span>`,
@@ -230,7 +231,7 @@
       ["Measured requests / warmup batch pairs", `${run.num_prompts} / ${run.warmup_requests}`],
       ["Completed / failed", `${run.completed} / ${run.failed}`],
       ["Aggregate output tokens", run.aggregate_output_tokens],
-      [`Cumulative E2E ${cacheLabels(run).miss} time`, run.duration_seconds != null ? `${fmt(run.duration_seconds)} s` : null],
+      ["Cumulative first-call time", run.duration_seconds != null ? `${fmt(run.duration_seconds)} s` : null],
       ["Prefix reuse · E2E", cacheStatus(run)],
       ["Engine counters", cacheDetails(run.prefix_cache)],
       ["Prefix reuse · stage timing", cacheStatus(run, true)],
@@ -279,10 +280,10 @@
       root.innerHTML = '<div class="vgr-empty">No NPU-compute breakdown was collected for this run. Select a run with the diagnostic stage sample for the full split.</div>';
       return;
     }
-    const labels = cacheLabels(run, true);
+    const labels = CACHE_LABELS;
     const cell = (key) => {
-      const value = number(latency[key]?.[percentile]);
-      return value === null ? '<span class="vgr-na">N/A</span>' : `${escapeHtml(fmt(value))} <small>ms</small>`;
+      const value = number(cachedDistributions(run, "diagnostic", key)[percentile]);
+      return value === null ? '<span class="vgr-na">NA</span>' : `${escapeHtml(fmt(value))} <small>ms</small>`;
     };
     root.innerHTML = `
       <div class="vgr-breakdown-wrap">
@@ -314,44 +315,32 @@
     return { min, max };
   }
 
-  // Separate call-order history, verified pairs and zero-reuse controls.
-  // A change in cache evidence always breaks the line, even on the same build.
-  function trendSeries(runs, metric, percentile) {
-    const groups = new Map();
-    for (const run of runs) {
-      const labels = cacheLabels(run, metric.measurement === "diagnostic");
-      if (!groups.has(labels)) groups.set(labels, []);
-      groups.get(labels).push(run);
-    }
+  // The second call of a zero-reuse pair is never a HIT point. Keep older
+  // unverified measurements in a separate call-order chart.
+  function trendSeries(runs, metric, percentile, historical = false) {
     const result = [];
-    for (const labels of [VERIFIED, ZERO_REUSE, CALL_ORDER]) {
-      if (!groups.has(labels)) continue;
-      CACHE_STATES.forEach((state, seriesIndex) => {
-        if (metric.cache_state && metric.cache_state !== state) return;
-        const points = groups.get(labels)
-          .map((run) => ({ run, value: metricValue(run, metric, state, percentile) }))
-          .filter((point) => point.value !== null);
-        if (!points.length) return;
-        const label = labels === CALL_ORDER ? `${labels[state]} (unverified)` : labels[state];
-        const style = labels === CALL_ORDER ? "is-unverified" : labels === ZERO_REUSE ? "is-zero" : "is-verified";
-        result.push({ label, seriesIndex, style, points });
-      });
-    }
+    const diagnostic = metric.measurement === "diagnostic";
+    CACHE_STATES.forEach((state, seriesIndex) => {
+      if (metric.cache_state && metric.cache_state !== state) return;
+      const key = `${metric.key}_${state}`;
+      const points = [];
+      for (const run of runs) {
+        if (historical && cacheStates(run, diagnostic) !== UNVERIFIED) continue;
+        const dist = historical ? rawDistribution(run, metric.measurement, key)
+          : cachedDistributions(run, metric.measurement, key);
+        const value = number(dist[percentile]);
+        if (value !== null) points.push({ run, value });
+      }
+      if (!points.length) return;
+      const label = historical ? `${CALL_LABELS[state]} (unverified)` : CACHE_LABELS[state];
+      result.push({ state, label, seriesIndex, style: historical ? "is-unverified" : "is-verified", points });
+    });
     return result;
-  }
-
-  function trendTitle(metric, series) {
-    if (!metric.cache_state) return metric.label;
-    // Older snapshots carry either "first/repeat" or "miss/hit" suffixes.
-    const base = metric.label.replace(/ (first|repeat|miss|hit)$/i, "");
-    const known = series.filter((item) => item.style !== "is-unverified");
-    const shown = known.length ? known : series;
-    return [base, shown.map((item) => item.label).join(" / ")].join(" ").trim();
   }
 
   function lineChart(runs, metric, percentile, seriesPoints = trendSeries(runs, metric, percentile)) {
     const allValues = seriesPoints.flatMap((entry) => entry.points.map((point) => point.value));
-    if (!allValues.length) return '<div class="vgr-empty">No values are available for this selection.</div>';
+    if (!allValues.length) return '<div class="vgr-empty">NA</div>';
 
     const width = 1040;
     const height = 360;
@@ -416,12 +405,22 @@
 
   function renderTrendGrid(root, runs, percentile, metrics) {
     root.innerHTML = metrics.map((meta) => {
+      const base = meta.label.replace(/ (first|repeat|miss|hit)$/i, "");
+      const label = meta.cache_state ? `${base} ${CACHE_LABELS[meta.cache_state]}` : base;
+      const metric = { ...meta, label };
+      const history = trendSeries(runs, meta, percentile, true);
       const series = trendSeries(runs, meta, percentile);
-      const metric = { ...meta, label: trendTitle(meta, series) };
+      const archive = history.length ? `
+        <details class="vgr-call-history">
+          <summary>Unverified call history · ${escapeHtml(base)} · ${history.map((item) => CALL_LABELS[item.state]).join(" / ")}</summary>
+          <div class="vgr-chart">${lineChart(runs, { ...meta, label: base }, percentile, history)}</div>
+        </details>` : "";
       return `
       <article class="vgr-trend-card">
         <div class="vgr-trend-card-head"><strong>${escapeHtml(metric.label)}</strong><span>${escapeHtml(metric.measurement || "canonical")} · ${escapeHtml(percentile.toUpperCase())}</span></div>
-        <div class="vgr-chart">${lineChart(runs, metric, percentile, series)}</div>
+        ${series.length ? `<div class="vgr-chart">${lineChart(runs, metric, percentile, series)}</div>`
+          : '<div class="vgr-trend-na">NA</div>'}
+        ${archive}
       </article>
       `;
     }).join("");
@@ -435,9 +434,9 @@
   ].flatMap(([base, label, measurement]) =>
     CACHE_STATES.map((state) => [`${base}_${state}`, label, measurement]));
 
-  function latencyLabel(run, key, label, measurement) {
+  function latencyLabel(key, label) {
     const state = key.endsWith("_hit") ? "hit" : "miss";
-    return `${label} ${cacheLabels(run, measurement !== "canonical")[state]}`;
+    return `${label} ${CACHE_LABELS[state]}`;
   }
 
   const LATENCY_KEYS = [
@@ -457,16 +456,14 @@
       root.innerHTML = '<div class="vgr-empty">No run selected.</div>';
       return;
     }
-    const available = LATENCY_KEYS
-      .map(([key, label, measurement]) => [key, latencyLabel(run, key, label, measurement), measurement, cachedDistributions(run, measurement, key)])
-      .filter(([, , , dist]) => dist.mean != null);
-    if (!available.length) {
-      root.innerHTML = '<div class="vgr-empty">No latency distributions are available for this run.</div>';
-      return;
-    }
-    root.innerHTML = `<div class="vgr-latency-cards">${available.map(([, label, measurement, dist]) => `
-      <article class="vgr-latency-card"><div><strong>${escapeHtml(label)}</strong><small>${escapeHtml(measurement)}</small></div><dl><dt>Mean</dt><dd>${fmt(dist.mean)} ms</dd><dt>P50</dt><dd>${fmt(dist.p50)} ms</dd><dt>P90</dt><dd>${fmt(dist.p90)} ms</dd><dt>P95</dt><dd>${fmt(dist.p95)} ms</dd><dt>P99</dt><dd>${fmt(dist.p99)} ms</dd></dl></article>
-    `).join("")}</div>`;
+    const stats = [["mean", "Mean"], ["p50", "P50"], ["p90", "P90"], ["p95", "P95"], ["p99", "P99"]];
+    root.innerHTML = `<div class="vgr-latency-cards">${LATENCY_KEYS.map(([key, label, measurement]) => {
+      const dist = cachedDistributions(run, measurement, key);
+      if (dist.mean == null && measurement !== "canonical" && measurement !== "stage") return "";
+      const values = dist.mean == null ? '<span class="vgr-na">NA</span>'
+        : `<dl>${stats.map(([stat, name]) => `<dt>${name}</dt><dd>${latencyText(dist[stat])}</dd>`).join("")}</dl>`;
+      return `<article class="vgr-latency-card"><div><strong>${escapeHtml(latencyLabel(key, label))}</strong><small>${escapeHtml(measurement)}</small></div>${values}</article>`;
+    }).join("")}</div>`;
   }
 
   // ------------------------------------------------------ beam execution ---
@@ -480,12 +477,15 @@
       root.innerHTML = '<div class="vgr-empty">E2E only: no stage breakdown was collected for this run.</div>';
       return;
     }
-    const labels = cacheLabels(run, true);
+    const labels = CACHE_LABELS;
     root.innerHTML = `<div class="vgr-beam-profile-grid">${CACHE_STATES.map((state) => {
       const label = `${labels[state]} average`;
-      const prefill = latency[`prefill_ms_${state}`]?.mean;
-      const decode = latency[`decode_ms_${state}`]?.mean;
-      const e2e = latency[`e2e_ms_${state}`]?.mean;
+      const prefill = cachedDistributions(run, "diagnostic", `prefill_ms_${state}`).mean;
+      const decode = cachedDistributions(run, "diagnostic", `decode_ms_${state}`).mean;
+      const e2e = cachedDistributions(run, "diagnostic", `e2e_ms_${state}`).mean;
+      if ([prefill, decode, e2e].some((value) => number(value) === null)) {
+        return `<article class="vgr-profile-card"><div class="vgr-profile-title"><strong>${label}</strong><span>NA</span></div></article>`;
+      }
       const parts = [["Avg Prefill", prefill, "is-prefill"], ["Avg Decode", decode, "is-decode"]];
       const total = parts.reduce((sum, part) => sum + (number(part[1]) || 0), 0);
       const segments = parts.map(([partLabel, value, className]) => `<span class="${className}" style="width:${total ? 100 * value / total : 0}%" title="${escapeHtml(partLabel)}: ${fmt(value)} ms"></span>`).join("");
@@ -498,7 +498,6 @@
   // overhead closes to E2E, and each device span splits into NPU compute plus
   // device wait. The device spans are a hardware-unvalidated first draft of
   // torch.npu.Event timing, so this figure is indicative rather than calibrated.
-  const STAGE_STATES = CACHE_STATES;
   const STAGE_E2E_KEY = { miss: "e2e_ms_miss", hit: "e2e_ms_hit" };
   const STAGE_SEGMENTS = [
     ["prefill-gpu", "Prefill NPU compute", "prefill_gpu_compute_ms"],
@@ -635,9 +634,7 @@
   }
 
   function stageComplete(run) {
-    const latency = run.diagnostic_distributions || {};
-    if (!latency) return false;
-    for (const state of STAGE_STATES) {
+    for (const state of cacheStates(run, true)) {
       if (stageMean(run, "diagnostic", STAGE_E2E_KEY[state]) === null) return false;
       for (const base of STAGE_BASE_KEYS) {
         if (stageMean(run, "diagnostic", `${base}_${state}`) === null) return false;
@@ -651,7 +648,7 @@
 
   function stageResidual(run) {
     let worst = 0;
-    for (const state of STAGE_STATES) {
+    for (const state of cacheStates(run, true)) {
       const values = {};
       for (const base of STAGE_BASE_KEYS) {
         const value = stageMean(run, "diagnostic", `${base}_${state}`);
@@ -673,7 +670,7 @@
   function stageFrame(run) {
     let lo = Infinity;
     let hi = -Infinity;
-    for (const state of STAGE_STATES) {
+    for (const state of cacheStates(run, true)) {
       const dispatch = stageMean(run, "diagnostic", `prefill_dispatch_ms_${state}`);
       const prefill = stageMean(run, "diagnostic", `prefill_ms_${state}`);
       const decode = stageMean(run, "diagnostic", `decode_ms_${state}`);
@@ -695,15 +692,16 @@
 
   function renderStageBandA(root, run, frame) {
     const geom = STAGE_GEOM;
-    const height = geom.bandATop + STAGE_STATES.length * (geom.bandARowH + geom.bandAGap) + 30;
-    const labels = cacheLabels(run, true);
-    const parts = [`<svg viewBox="0 0 ${geom.width} ${height}" role="img" aria-label="Diagnostic E2E decomposition for ${labels.miss} and ${labels.hit}">`];
+    const states = cacheStates(run, true);
+    const height = geom.bandATop + states.length * (geom.bandARowH + geom.bandAGap) + 30;
+    const labels = CACHE_LABELS;
+    const parts = [`<svg viewBox="0 0 ${geom.width} ${height}" role="img" aria-label="Diagnostic E2E decomposition for ${states.map((s) => labels[s]).join(" and ")}">`];
     for (const tick of frame.ticks) {
       parts.push(`<line x1="${frame.x(tick).toFixed(2)}" y1="${geom.bandATop - 14}" x2="${frame.x(tick).toFixed(2)}" y2="${height - 30}" class="vgr-grid-line"/>`);
       parts.push(`<text x="${frame.x(tick).toFixed(2)}" y="${geom.bandATop - 20}" text-anchor="end" class="vgr-axis-label">${tick} ms</text>`);
     }
     parts.push(`<line x1="${frame.x(0).toFixed(2)}" y1="${geom.bandATop - 14}" x2="${frame.x(0).toFixed(2)}" y2="${height - 30}" class="vgr-stage-zero"/>`);
-    STAGE_STATES.forEach((state, index) => {
+    states.forEach((state, index) => {
       const y = geom.bandATop + index * (geom.bandARowH + geom.bandAGap);
       const e2e = stageMean(run, "diagnostic", STAGE_E2E_KEY[state]);
       parts.push(`<text x="0" y="${y + 18}" class="vgr-stage-strong">${labels[state].toUpperCase()}</text>`);
@@ -773,7 +771,7 @@
   function stagePanelExtra(endpoints, scale) {
     const extra = {};
     STAGE_LAYER_ROWS.forEach(([, name, specs]) => {
-      const thinnest = Math.min(...STAGE_STATES.map((state) => Math.min(...specs.map(([, start, end]) => {
+      const thinnest = Math.min(...Object.keys(endpoints).map((state) => Math.min(...specs.map(([, start, end]) => {
         const [a, b] = stageSpan(endpoints[state], start, end);
         return (b - a) * scale;
       }))));
@@ -785,13 +783,13 @@
   function renderStagePanel(run, state, frame) {
     const geom = STAGE_GEOM;
     const points = {};
-    STAGE_STATES.forEach((item) => { points[item] = stageEndpoints(run, item); });
+    cacheStates(run, true).forEach((item) => { points[item] = stageEndpoints(run, item); });
     const endpoints = points[state];
     const extra = stagePanelExtra(points, frame.scale);
     const height = geom.titleH + geom.groupGap + 30
       + STAGE_LAYER_ROWS.reduce((sum, [, name]) => sum + geom.rowH + geom.gap + extra[name], 0);
     const plotW = geom.width - geom.labelW - geom.right;
-    const label = cacheLabels(run, true)[state];
+    const label = CACHE_LABELS[state];
     const parts = [`<svg viewBox="0 0 ${geom.width} ${height}" role="img" aria-label="${label} host and device timeline on one shared axis">`];
     parts.push(`<rect x="${geom.labelW}" y="${geom.titleH - 16}" width="${plotW}" height="${height - geom.titleH - 2}" class="vgr-stage-panel" rx="4"/>`);
     parts.push(`<text x="0" y="${geom.titleH - 20}" class="vgr-stage-strong">${label.toUpperCase()}</text>`);
@@ -836,12 +834,15 @@
   }
 
   function renderStageAnchorTable(root, run) {
-    const labels = cacheLabels(run, true);
+    const labels = CACHE_LABELS;
     const rows = STAGE_ANCHOR_ROWS.map(([key, lane]) => {
       const [start, end, engine] = STAGE_ANCHOR_TEXT[key] || ["", "", ""];
       // Three decimals here, two on the bars: the table is the value of record,
       // while the inline label has to stay readable inside a 30 px segment.
-      const cell = (state) => escapeHtml(fmt(stageMean(run, "diagnostic", `${key}_${state}`) ?? null, 3));
+      const cell = (state) => {
+        const value = stageMean(run, "diagnostic", `${key}_${state}`);
+        return value == null ? "NA" : escapeHtml(fmt(value, 3));
+      };
       return `<tr><th scope="row"><code>${escapeHtml(key)}</code></th><td>${escapeHtml(lane)}</td><td>${cell("miss")}</td><td>${cell("hit")}</td><td><code>${escapeHtml(start)}</code></td><td><code>${escapeHtml(end)}</code></td><td>${escapeHtml(engine)}</td></tr>`;
     }).join("");
     return `
@@ -867,6 +868,11 @@
       root.innerHTML = '<div class="vgr-empty">No diagnostic stage sample was recorded for this run, so the stage decomposition cannot be drawn.</div>';
       return;
     }
+    const states = cacheStates(run, true);
+    if (!states.length) {
+      root.innerHTML = '<div class="vgr-empty">MISS / HIT · NA · diagnostic cache evidence unavailable</div>';
+      return;
+    }
     if (!stageComplete(run)) {
       root.innerHTML = '<div class="vgr-empty">This run does not instrument prefill, decode, host overhead, the three host-side spans and the NPU device split together, so the stage figure is not drawn.</div>';
       return;
@@ -884,7 +890,8 @@
         <div class="vgr-chart">${renderStageBandA(root, run, frame)}</div>
         <p class="vgr-breakdown-note">${escapeHtml(STAGE_NOTES.bandA)}</p>
         <div class="vgr-chart">${renderStagePanel(run, "miss", frame)}</div>
-        <div class="vgr-chart">${renderStagePanel(run, "hit", frame)}</div>
+        ${states.includes("hit") ? `<div class="vgr-chart">${renderStagePanel(run, "hit", frame)}</div>`
+          : '<p class="vgr-breakdown-note">HIT · NA</p>'}
         <p class="vgr-breakdown-note">${escapeHtml(STAGE_NOTES.sharedAxis)}</p>
         <p class="vgr-breakdown-note">${escapeHtml(STAGE_NOTES.deviceIdle)}</p>
         <p class="vgr-breakdown-note">${escapeHtml(STAGE_NOTES.projected)}</p>
@@ -924,10 +931,10 @@
     }
     root.innerHTML = `<div class="vgr-run-list">${runs.slice().reverse().map((run) => {
       const active = run.runId === selectedId ? " is-active" : "";
-      const labels = cacheLabels(run);
+      const labels = CACHE_LABELS;
       const results = CACHE_STATES.map((state) => {
-        const mean = distMean(run, "canonical", `e2e_ms_${state}`);
-        return `<small>${labels[state]} · ${fmt(mean)}${mean == null ? "" : " ms"}</small>`;
+        const mean = cachedDistributions(run, "canonical", `e2e_ms_${state}`).mean;
+        return `<small>${labels[state]} · ${latencyText(mean)}</small>`;
       }).join("");
       return `<div class="vgr-run-row${active}"><button type="button" class="vgr-run-select" data-run-id="${escapeHtml(run.runId)}"><span class="vgr-run-date">${escapeHtml(run.date)}</span><span class="vgr-run-main"><strong>${escapeHtml(run.scenario.label || run.scenario_key)}</strong><small>${escapeHtml(run.model)} · ${escapeHtml(run.pipeline_version || "unversioned")} · Ascend 910B1 NPU</small></span><span class="vgr-run-result">${results}</span></button></div>`;
     }).join("")}</div>`;
@@ -1005,7 +1012,7 @@
       const percentile = percentileSelect.value;
       const statLabel = percentile.toUpperCase();
       count.textContent = `${scenarioRuns.length} run${scenarioRuns.length === 1 ? "" : "s"} shown`;
-      const labels = selected ? cacheLabels(selected, true) : CALL_ORDER;
+      const labels = CACHE_LABELS;
       missHitTitle.textContent = `Prefill and Decode · ${labels.miss} / ${labels.hit} · ${statLabel}`;
       coreTrendsTitle.textContent = `${coreMetrics.length} core metric trends · ${statLabel}`;
       diagnosticTrendsTitle.textContent = `${diagnosticMetrics.length} compute and wait trends · ${statLabel}`;
