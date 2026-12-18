@@ -214,6 +214,8 @@ def test_builder_generates_v2_page_and_payload(tmp_path: Path) -> None:
     )
     assert "Metric definitions" in page
     assert "Run history" in page
+    assert "Gray dashed lines" in page
+    assert "Expand call history" not in page
 
 
 @pytest.mark.cpu_test
@@ -262,8 +264,8 @@ def test_mkdocs_registers_v2_assets_with_cache_buster() -> None:
     # renderer code under a new query string. Both the renderer script and the
     # stylesheet carry today's cache-buster; bump them together when either one
     # changes.
-    assert "npu-v2-dashboard.js?v=20261218-1" in mkdocs_yml
-    assert "npu-v2-dashboard.css?v=20261218-1" in mkdocs_yml
+    assert "npu-v2-dashboard.js?v=20261218-2" in mkdocs_yml
+    assert "npu-v2-dashboard.css?v=20261218-2" in mkdocs_yml
 
 
 @pytest.mark.cpu_test
@@ -413,7 +415,24 @@ ctx.test.renderTrendGrid(root, [{...run, date:"2026-12-15"}, good], "mean", [rep
 assert.match(root.innerHTML, /<strong>E2E HIT</);
 assert.ok(root.innerHTML.includes("2026-12-15 · Repeat (unverified)"));
 assert.ok(root.innerHTML.includes(good.date + " · HIT · "));
+assert.equal((root.innerHTML.match(/<svg/g) || []).length, 1);
+assert.doesNotMatch(root.innerHTML, /<details|<summary/);
 assert.doesNotMatch(root.innerHTML, /class="vgr-trend-line [^>]*><title>/);
+const oldRuns = ["2026-12-13","2026-12-14"].map(date => ({...run, date}));
+ctx.test.renderTrendGrid(root, [...oldRuns, {...good, date:"2026-12-15"}, good], "mean", [repeat]);
+assert.equal((root.innerHTML.match(/class="vgr-trend-line is-series-1 is-unverified"><title>/g) || []).length, 1);
+assert.equal((root.innerHTML.match(/class="vgr-trend-line is-series-1 is-verified"><title>/g) || []).length, 1);
+ctx.test.renderTrendGrid(root, [...oldRuns, short], "mean", [repeat]);
+assert.match(root.innerHTML, />NA</);
+assert.ok(root.innerHTML.includes("Repeat (unverified)"));
+assert.doesNotMatch(root.innerHTML, /2026-12-16 · (HIT|Repeat)|is-verified|<details/);
+const mixed = ctx.test.lineChart([oldRuns[0], {...oldRuns[1], pipeline_version:"other"}], repeat, "mean");
+assert.doesNotMatch(mixed, /class="vgr-trend-line [^>]*><title>/);
+const calendarGap = ctx.test.lineChart([oldRuns[0], {...oldRuns[1], date:"2026-12-15"}], repeat, "mean");
+assert.doesNotMatch(calendarGap, /class="vgr-trend-line [^>]*><title>/);
+const mismatch = {...run, prefix_cache:{...cache, status:"mismatch", verified:false}};
+ctx.test.renderTrendGrid(root, [mismatch], "mean", [repeat]);
+assert.doesNotMatch(root.innerHTML, /<svg|Repeat|42.00/);
 ctx.test.renderTrendGrid(root, [short], "mean", [{...repeat, label:"E2E HIT"}]);
 assert.match(root.innerHTML, /<strong>E2E HIT</);
 assert.match(root.innerHTML, />NA</);

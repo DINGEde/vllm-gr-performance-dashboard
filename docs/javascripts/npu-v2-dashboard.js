@@ -77,7 +77,7 @@
     return number(value) === null ? "NA" : `${fmt(value)} ms`;
   }
 
-  // A dashed segment indicates a change in measurement or sampling.
+  // A measurement or sampling version change starts a new line.
   function measurementVersion(run, metric) {
     const version = run.pipeline_version || "unversioned";
     return metric.measurement === "diagnostic"
@@ -315,25 +315,31 @@
     return { min, max };
   }
 
-  // The second call of a zero-reuse pair is never a HIT point. Keep older
-  // unverified measurements in a separate call-order chart.
-  function trendSeries(runs, metric, percentile, historical = false) {
+  // Plot older call-order measurements on the same axes, but never count
+  // them as cache evidence or join them to the verified series.
+  function trendSeries(runs, metric, percentile) {
     const result = [];
     const diagnostic = metric.measurement === "diagnostic";
     CACHE_STATES.forEach((state, seriesIndex) => {
       if (metric.cache_state && metric.cache_state !== state) return;
       const key = `${metric.key}_${state}`;
+      const history = [];
       const points = [];
       for (const run of runs) {
-        if (historical && cacheStates(run, diagnostic) !== UNVERIFIED) continue;
-        const dist = historical ? rawDistribution(run, metric.measurement, key)
+        // Only runs predating cache telemetry use the raw first/repeat keys.
+        // A measured zero-reuse repeat or mismatch must remain a gap.
+        const legacy = (diagnostic ? run.diagnostic_prefix_cache : run.prefix_cache) == null;
+        const dist = legacy ? rawDistribution(run, metric.measurement, key)
           : cachedDistributions(run, metric.measurement, key);
         const value = number(dist[percentile]);
-        if (value !== null) points.push({ run, value });
+        if (value !== null) (legacy ? history : points).push({ run, value });
       }
-      if (!points.length) return;
-      const label = historical ? `${CALL_LABELS[state]} (unverified)` : CACHE_LABELS[state];
-      result.push({ state, label, seriesIndex, style: historical ? "is-unverified" : "is-verified", points });
+      if (history.length) {
+        result.push({ label: `${CALL_LABELS[state]} (unverified)`, seriesIndex, style: "is-unverified", points: history });
+      }
+      if (points.length) {
+        result.push({ label: CACHE_LABELS[state], seriesIndex, style: "is-verified", points });
+      }
     });
     return result;
   }
@@ -351,6 +357,7 @@
     const plotW = width - left - right;
     const plotH = height - top - bottom;
     const domain = yDomain(allValues);
+    const mixedScenarios = new Set(runs.map((run) => run.scenario_key)).size > 1;
     const dates = [...new Set(runs.map((run) => run.date))].sort();
     const dateIndex = new Map(dates.map((value, index) => [value, index]));
     const x = (date) => {
@@ -373,27 +380,27 @@
       grid.push(`<line x1="${left}" y1="${yy}" x2="${width - right}" y2="${yy}" class="vgr-grid-line"/>`);
       grid.push(`<text x="${left - 12}" y="${yy + 4}" text-anchor="end" class="vgr-axis-label">${escapeHtml(fmt(value))}</text>`);
     }
-    // Connect consecutive dated points within one cache-state series only, so a
-    // miss and its paired hit never zig-zag together.
+    // Track each scenario independently, including in the all-scenarios view.
     const segments = seriesPoints.map(({ label, style, points, seriesIndex }) => {
       points.sort((a, b) => a.run.date.localeCompare(b.run.date));
-      return points.slice(1).map((point, index) => {
-        const previous = points[index];
-        if (previous.run.scenario_key !== point.run.scenario_key
-            || dateIndex.get(point.run.date) !== dateIndex.get(previous.run.date) + 1) return "";
-        const changed = measurementVersion(previous.run, metric) !== measurementVersion(point.run, metric);
-        return `<line x1="${x(previous.run.date)}" y1="${y(previous.value)}" x2="${x(point.run.date)}" y2="${y(point.value)}" class="vgr-trend-line is-series-${seriesIndex} ${style}"${changed ? ' stroke-dasharray="6 5"' : ""}><title>${changed ? "Measurement version changed within this series" : label}</title></line>`;
+      const last = new Map();
+      return points.map((point) => {
+        const previous = last.get(point.run.scenario_key);
+        last.set(point.run.scenario_key, point);
+        if (!previous || Date.parse(point.run.date) - Date.parse(previous.run.date) !== 86400000
+            || measurementVersion(previous.run, metric) !== measurementVersion(point.run, metric)) return "";
+        return `<line x1="${x(previous.run.date)}" y1="${y(previous.value)}" x2="${x(point.run.date)}" y2="${y(point.value)}" class="vgr-trend-line is-series-${seriesIndex} ${style}"><title>${label}</title></line>`;
       }).join("");
     }).join("");
     const marks = seriesPoints.map(({ label, style, points, seriesIndex }) => points.map((point) => {
       const xx = x(point.run.date);
       const yy = y(point.value);
-      const title = `${point.run.date} · ${label} · ${fmt(point.value)} ${metric.unit} · ${cacheStatus(point.run, metric.measurement === "diagnostic")} · ${measurementVersion(point.run, metric)} · ${point.run.source || ""}`;
+      const title = `${point.run.date} · ${label} · ${fmt(point.value)} ${metric.unit} · ${point.run.scenario_key} · ${cacheStatus(point.run, metric.measurement === "diagnostic")} · ${measurementVersion(point.run, metric)} · ${point.run.source || ""}`;
       const marker = seriesIndex === 0
         ? `<circle cx="${xx}" cy="${yy}" r="6"><title>${escapeHtml(title)}</title></circle>`
         : `<rect x="${xx - 5.5}" y="${yy - 5.5}" width="11" height="11" transform="rotate(45 ${xx} ${yy})"><title>${escapeHtml(title)}</title></rect>`;
       const yOffset = seriesIndex === 0 ? -13 : 22;
-      const valueLabel = labeledDates.has(point.run.date)
+      const valueLabel = !mixedScenarios && labeledDates.has(point.run.date)
         ? `<text x="${xx}" y="${yy + yOffset}" text-anchor="middle" class="vgr-value-label">${escapeHtml(fmt(point.value))}</text>`
         : "";
       return `<g class="vgr-point is-series-${seriesIndex} ${style}">${marker}${valueLabel}</g>`;
@@ -407,20 +414,16 @@
     root.innerHTML = metrics.map((meta) => {
       const base = meta.label.replace(/ (first|repeat|miss|hit)$/i, "");
       const label = meta.cache_state ? `${base} ${CACHE_LABELS[meta.cache_state]}` : base;
-      const metric = { ...meta, label };
-      const history = trendSeries(runs, meta, percentile, true);
       const series = trendSeries(runs, meta, percentile);
-      const archive = history.length ? `
-        <details class="vgr-call-history">
-          <summary>Unverified call history · ${escapeHtml(base)} · ${history.map((item) => CALL_LABELS[item.state]).join(" / ")}</summary>
-          <div class="vgr-chart">${lineChart(runs, { ...meta, label: base }, percentile, history)}</div>
-        </details>` : "";
+      const verified = series.some((item) => item.style === "is-verified");
+      const metric = { ...meta, label: base };
       return `
       <article class="vgr-trend-card">
-        <div class="vgr-trend-card-head"><strong>${escapeHtml(metric.label)}</strong><span>${escapeHtml(metric.measurement || "canonical")} · ${escapeHtml(percentile.toUpperCase())}</span></div>
-        ${series.length ? `<div class="vgr-chart">${lineChart(runs, metric, percentile, series)}</div>`
-          : '<div class="vgr-trend-na">NA</div>'}
-        ${archive}
+        <div class="vgr-trend-card-head">
+          <div><strong>${escapeHtml(label)}</strong>${verified ? "" : ' <span class="vgr-trend-na" title="No verified measurement">NA</span>'}</div>
+          <span>${escapeHtml(metric.measurement || "canonical")} · ${escapeHtml(percentile.toUpperCase())}</span>
+        </div>
+        ${series.length ? `<div class="vgr-chart">${lineChart(runs, metric, percentile, series)}</div>` : ""}
       </article>
       `;
     }).join("");

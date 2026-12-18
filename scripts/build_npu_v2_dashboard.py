@@ -137,11 +137,11 @@ def dashboard_markdown(has_runs: bool) -> str:
             '    <div id="npu-v2-miss-hit-breakdown" aria-live="polite"></div>',
             "  </section>",
             '  <section class="vgr-section">',
-            '    <div class="vgr-section-head"><div><p class="vgr-kicker">Established metrics</p><h2 id="npu-v2-core-trends-title">Core performance history</h2></div><p>Expand call history to inspect older runs without cache evidence. Dashed lines mark changes in measurement or sampling.</p></div>',
+            '    <div class="vgr-section-head"><div><p class="vgr-kicker">Established metrics</p><h2 id="npu-v2-core-trends-title">Core performance history</h2></div><p>Gray dashed lines show earlier First and Repeat calls without cache verification. Solid colors show verified MISS and HIT results.</p></div>',
             '    <div class="vgr-trend-grid" id="npu-v2-core-trend-grid" aria-live="polite"></div>',
             "  </section>",
             '  <section class="vgr-section">',
-            '    <div class="vgr-section-head"><div><p class="vgr-kicker">NPU computation first</p><h2 id="npu-v2-diagnostic-trends-title">Compute and wait history</h2></div><p>NPU compute and device-wait metrics appear first; all earlier diagnostics remain available after them.</p></div>',
+            '    <div class="vgr-section-head"><div><p class="vgr-kicker">NPU computation first</p><h2 id="npu-v2-diagnostic-trends-title">Compute and wait history</h2></div><p>Gray dashed lines show historical calls with unverified cache state. Gaps mark missing observations or a change in measurement version.</p></div>',
             '    <div class="vgr-trend-grid" id="npu-v2-diagnostic-trend-grid" aria-live="polite"></div>',
             "  </section>",
             '  <section class="vgr-section"><div class="vgr-section-head"><div><p class="vgr-kicker">Measurement</p><h2>Latency profile</h2></div></div><div id="npu-v2-latency-grid"></div></section>',
@@ -164,7 +164,7 @@ def _methodology() -> str:
         '<p><strong>Stage timing</strong> uses compute-stream events after the canonical run. Ascend V2 records Prefill and every Decode execute and sample window. The compute windows include preparation, model forward or replay and candidate selection. Device wait is the residual within each span. It cannot measure hardware utilization. Host overhead is the time outside both spans, including synchronization and transfers.</p>'
         '<p><strong>Host timing</strong> measures dispatch to Prefill entry and host return from Prefill sample. CPU lead is an estimate. Asynchronous device work can finish later.</p>'
         '<p><strong>Decode graph</strong> compares per-worker counters after warmup and before diagnostics. Verification requires the requested shapes, every expected Decode replay and zero additional fallbacks on every worker. Native Prefill reports TND and BSND replay counts separately over the same calls. Prefill may run eagerly. Missing counters are shown as unavailable.</p>'
-        '<p><strong>Prefix cache</strong> compares the first call after a cache reset (MISS) with a repeat of the same batch. HIT requires measured reuse on every repeat. E2E checks batch counters, so a HIT can include individual misses. Prefill and Decode use a separate per-request check. When both calls reuse zero tokens, only the first call contributes to MISS. HIT shows NA and the trend has a gap. Missing or inconsistent evidence also produces NA. Unverified call history is available separately.</p>'
+        '<p><strong>Prefix cache</strong> compares the first call after a cache reset (MISS) with a repeat of the same batch. HIT requires measured reuse on every repeat. E2E checks batch counters, so a HIT can include individual misses. Prefill and Decode use a separate per-request check. When both calls reuse zero tokens, only the first call contributes to MISS. HIT shows NA and the trend has a gap. Missing or inconsistent evidence also produces NA. Hollow gray points show older measurements by call order only. Compare results within the same measurement version.</p>'
         '<p><strong>Daily trend</strong> keeps one run per scenario and calendar day for 30 days. Gaps indicate missing observations.</p>'
     )
 
