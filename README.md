@@ -20,6 +20,7 @@ Useful commands:
 ```bash
 python scripts/build_benchmark_dashboard.py --source runs --output docs
 python scripts/build_vllm_gr_dashboard.py --source runs --output docs
+python scripts/build_sglang_vs_vllm_gr.py --source runs --output docs
 mkdocs serve          # live preview
 mkdocs build          # write static HTML into site/
 mkdocs build --strict # fail on warnings
@@ -35,10 +36,16 @@ unconstrained-beam E2E miss/hit metrics only (same base model weights, dataset s
 matrix as the vllm-gr daily runs; no trie/constraint mask) and are built with
 `tools/sglang_benchmark/build_sglang_summary.py` from the runner's
 `step6-unconstrained-record.json` and `onerec-unconstrained-e2e.json`. The runner sets
-`SGLANG_ENABLE_BEAM_DECODE_GRAPH=1` so beam decode replays captured CUDA graphs. They
-join the same dashboard payload and render as their own series (rose, dashed, square markers,
-labelled values) on the E2E trend charts; they are not part of the vllm-gr Model Runner picker, the run history or the stage
-diagnostics.
+`SGLANG_ENABLE_BEAM_DECODE_GRAPH=1` so beam decode replays captured CUDA graphs.
+
+The unconstrained vllm-gr side of the comparison lives in
+`runs/vllm-gr-unconstrained/L20/<date>/vllm-gr-unconstrained-e2e.json` and carries
+`schema_version: "vllm-gr.onerec.unconstrained.e2e.v1"`, with one entry per scenario holding
+`metrics.e2e_ms.beam_miss` and `metrics.e2e_ms.beam_hit`. `scripts/build_sglang_vs_vllm_gr.py`
+pairs both engines on (date, scenario key) and writes the `sglang VS vllm-gr` page
+(`docs/sglang-vs-vllm-gr.md`, `docs/sglang-vs-vllm-gr-data.json`): a per-statistic mean Δ% summary
+and the full percentile comparison of the shared scenarios. The comparison data stays out of the
+vllm-gr GPU page payload, Model Runner picker, run history and stage diagnostics.
 
 ## Deploy your own copy
 

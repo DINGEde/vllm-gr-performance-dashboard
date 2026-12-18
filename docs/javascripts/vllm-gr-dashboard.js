@@ -112,26 +112,11 @@
     return run.environment?.hardware === "L20" && /^0\.34(?:[.+-]|$)/.test(vllmRuntimeVersion(run));
   }
 
-  // sglang daily summaries (sglang.daily.v1) ride the same payload and the same
-  // E2E trend charts, but they are a different engine: they keep their own
-  // series, legend entry and marker style, and stay out of the vllm-gr runner
-  // picker and run history.
-  function isSglang(run) {
-    return run?.schema_version === "sglang.daily.v1" || run?.scenario?.backend === "sglang-offline";
-  }
-
-  function sglangRuntimeVersion(run) {
-    const version = run.environment?.runtime?.sglang_version;
-    return typeof version === "string" ? version.trim() : "";
-  }
-
   function trendSeriesLabel(run) {
-    if (isSglang(run)) return `sglang · ${pipelineLabel(run)}`;
     return `${isVllm034(run) ? "vLLM 0.34" : "Historical"} · ${pipelineLabel(run)}`;
   }
 
   function modelRunner(run) {
-    if (isSglang(run)) return "sglang";
     return run.scenario?.server_args?.model_runner || "v1";
   }
 
@@ -148,7 +133,6 @@
   }
 
   function pipelineLabel(run) {
-    if (isSglang(run)) return "unconstrained beam";
     return pipelineVersion(run) === LEGACY_PIPELINE
       ? "Legacy beam_search"
       : `Model Runner ${modelRunner(run).toUpperCase()}`;
@@ -308,16 +292,14 @@
       grid.push(`<line x1="${left}" y1="${yy}" x2="${width - right}" y2="${yy}" class="vgr-grid-line"/>`);
       grid.push(`<text x="${left - 12}" y="${yy + 4}" text-anchor="end" class="vgr-axis-label">${escapeHtml(fmt(value))}</text>`);
     }
-    const hasLegacyPipeline = points.some(({ run }) => !isVllm034(run) && !isSglang(run) && pipelineVersion(run) === LEGACY_PIPELINE);
+    const hasLegacyPipeline = points.some(({ run }) => !isVllm034(run) && pipelineVersion(run) === LEGACY_PIPELINE);
     function seriesStyle(run) {
-      if (isSglang(run)) return " is-sglang";
       if (isVllm034(run)) return " is-vllm-034";
       return hasLegacyPipeline && pipelineVersion(run) !== LEGACY_PIPELINE ? " is-historical-persistent" : "";
     }
-    // vllm-gr history first, the sglang comparison series next, vLLM 0.34 last.
+    // vllm-gr history first, vLLM 0.34 last.
     function seriesOrder(run) {
-      if (isVllm034(run)) return 2;
-      return isSglang(run) ? 1 : 0;
+      return isVllm034(run) ? 2 : 0;
     }
 
     const grouped = new Map();
@@ -346,18 +328,14 @@
       const yy = y(point.value);
       const release = isVllm034(point.run);
       const version = vllmRuntimeVersion(point.run);
-      const sglangVersion = sglangRuntimeVersion(point.run);
-      const versionLabel = version ? `vLLM ${version}` : sglangVersion ? `sglang ${sglangVersion}` : "Version unrecorded";
+      const versionLabel = version ? `vLLM ${version}` : "Version unrecorded";
       const title = [point.run.run.date, point.run.scenario.name, versionLabel,
-        pipelineLabel(point.run), sourceLabel(point.run), metricSeriesVersion(point.run, meta.measurement), `${fmt(point.value)} ${meta.unit}`].join(" · ");
-      const sglang = isSglang(point.run);
-      const marker = sglang
-        ? `<rect x="${xx - 6}" y="${yy - 6}" width="12" height="12" rx="2"><title>${escapeHtml(title)}</title></rect>`
-        : release
-          ? `<polygon points="${xx},${yy - 9} ${xx + 9},${yy} ${xx},${yy + 9} ${xx - 9},${yy}"><title>${escapeHtml(title)}</title></polygon>`
-          : `<circle cx="${xx}" cy="${yy}" r="5"><title>${escapeHtml(title)}</title></circle>`;
-      const valueLabel = (sglang || (showValueLabels && labeledDates.has(point.run.run.date)))
-        ? `<text x="${xx}" y="${yy + (sglang || release ? -14 : 22)}" text-anchor="middle" class="vgr-value-label${sglang ? " is-sglang" : ""}">${escapeHtml(fmt(point.value))}</text>`
+        pipelineLabel(point.run), sourceLabel(point.run), metricSeriesVersion(point.run, meta.measurement), `${fmt(point.value)} ${meta.unit}`].filter(Boolean).join(" · ");
+      const marker = release
+        ? `<polygon points="${xx},${yy - 9} ${xx + 9},${yy} ${xx},${yy + 9} ${xx - 9},${yy}"><title>${escapeHtml(title)}</title></polygon>`
+        : `<circle cx="${xx}" cy="${yy}" r="5"><title>${escapeHtml(title)}</title></circle>`;
+      const valueLabel = (showValueLabels && labeledDates.has(point.run.run.date))
+        ? `<text x="${xx}" y="${yy + (release ? -14 : 22)}" text-anchor="middle" class="vgr-value-label">${escapeHtml(fmt(point.value))}</text>`
         : "";
       return `<g class="vgr-point${seriesStyle(point.run)}">${marker}${valueLabel}</g>`;
     }).join("")).join("");
@@ -1005,7 +983,7 @@
     percentileSelect.innerHTML = data.percentiles.map((item) => `<option value="${escapeHtml(item)}">${escapeHtml(item.toUpperCase())}</option>`).join("");
     percentileSelect.value = "mean";
 
-    const runners = [...new Set(data.runs.filter((run) => !isSglang(run)).map(modelRunner))].sort().reverse();
+    const runners = [...new Set(data.runs.map(modelRunner))].sort().reverse();
     runnerSelect.innerHTML = runners.map((runner) =>
       `<option value="${escapeHtml(runner)}">${escapeHtml(runner.toUpperCase())}</option>`
     ).join("");
@@ -1040,28 +1018,19 @@
       return runnerRuns().filter((run) => scenarioSelect.value === "all" || scenarioKey(run) === scenarioSelect.value);
     }
 
-    // The sglang comparison series is drawn on the E2E trend charts for the
-    // selected scenario regardless of the vllm-gr Model Runner filter, and is
-    // never part of the run history / selected-run details.
-    function sglangTrendRuns() {
-      return data.runs.filter((run) => isSglang(run)
-        && (scenarioSelect.value === "all" || scenarioKey(run) === scenarioSelect.value));
-    }
-
     function selectedRun(runs) {
       return runs.find((run) => run.run.id === selectedId) || runs[runs.length - 1] || null;
     }
 
     function refresh() {
       const runs = filteredRuns();
-      const sglangRuns = sglangTrendRuns();
-      const trendRuns = runs.concat(sglangRuns);
+      const trendRuns = runs;
       const selected = selectedRun(runs);
       if (selected) selectedId = selected.run.id;
       const percentile = percentileSelect.value;
       const statLabel = percentile.toUpperCase();
       filterScenario.textContent = scenarioSelect.selectedOptions[0]?.textContent || "";
-      count.textContent = `${runs.length} run${runs.length === 1 ? "" : "s"} shown${sglangRuns.length ? ` · ${sglangRuns.length} sglang` : ""}`;
+      count.textContent = `${runs.length} run${runs.length === 1 ? "" : "s"} shown`;
       coreTrendsTitle.textContent = `${data.core_metrics.length} core metric trends · ${statLabel}`;
       diagnosticTrendsTitle.textContent = `${diagnosticMetrics.length} compute and diagnostic trends · ${statLabel}`;
       missHitTitle.textContent = `Prefill and Decode Miss/Hit breakdown · ${statLabel}`;

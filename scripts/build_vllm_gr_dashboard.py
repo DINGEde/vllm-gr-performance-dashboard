@@ -487,25 +487,6 @@ def discover_runs(source: Path) -> list[dict[str, Any]]:
             and scenario_key not in RETIRED_SCENARIOS
         ):
             candidates.append({"path": path.as_posix(), "summary": data, "phase_version": phase_version})
-    # sglang summaries join the same run list so the E2E trends overlay their
-    # series. scenario.backend and the pipeline version keep them separate from
-    # vllm-gr points instead of merging them into a vllm-gr line.
-    for path in sorted(source.rglob(SGLANG_SUMMARY_NAME)):
-        data = load_json(path)
-        try:
-            validate_sglang_summary(data)
-        except ValueError as exc:
-            raise ValueError(f"{path}: {exc}") from exc
-        scenario = data["scenario"]
-        benchmark_args = scenario.get("benchmark_args", {})
-        phase_version = benchmark_args.get("phase_definition", {}).get("version")
-        scenario_key = scenario.get("key", f"beam{scenario.get('n', 'unknown')}-legacy")
-        if (
-            data["run"]["date"] >= DISPLAY_START_DATE
-            and scenario.get("execution_mode") == "offline"
-            and scenario_key not in RETIRED_SCENARIOS
-        ):
-            candidates.append({"path": path.as_posix(), "summary": data, "phase_version": phase_version})
     # Keep the historical series across methodology revisions, but select only
     # the newest available phase for each natural-day/scenario/release cell.
     # The UI breaks the line where the measurement version changes.
@@ -569,8 +550,8 @@ def active_diagnostic_metric_keys(summaries: list[dict[str, Any]]) -> set[str]:
 
 def build_payload(runs: list[dict[str, Any]]) -> dict[str, Any]:
     summaries = [item["summary"] for item in runs]
-    # sglang runs carry no vllm-gr diagnostic sample and no vllm runtime version,
-    # so the vllm-gr-only payload fields are derived from the vllm-gr summaries.
+    # Only vllm-gr summaries carry the diagnostic sample and runtime version
+    # that the vllm-gr-only payload fields are derived from.
     vllm_summaries = [
         item for item in summaries if item.get("schema_version") == SCHEMA_VERSION
     ]
@@ -581,25 +562,17 @@ def build_payload(runs: list[dict[str, Any]]) -> dict[str, Any]:
     })
     active_version = phase_versions[0] if len(phase_versions) == 1 else "mixed"
     scenarios = {}
-    scenario_backend: dict[str, str] = {}
     scenario_batch: dict[str, int] = {}
     for item in summaries:
         scenario = item["scenario"]
         key = scenario.get("key", f"beam{scenario.get('n', 'unknown')}-legacy")
-        backend = scenario.get("backend", "")
-        previous_backend = scenario_backend.get(key)
-        if previous_backend is None or (
-            previous_backend == SGLANG_BACKEND and backend != SGLANG_BACKEND
-        ):
-            # One picker row per scenario key; the vllm-gr label wins when both
-            # engines measured the same matrix cell.
+        if key not in scenarios:
             scenarios[key] = {
                 "key": key,
                 "label": scenario["name"],
                 "beam_width": scenario.get("n"),
                 "input_tokens": scenario.get("input_tokens_target"),
             }
-            scenario_backend[key] = backend
         if key == CUSTOMER_SCENARIO["key"]:
             # The customer row is a workload profile, not a sweep point, so the
             # renderer keeps it out of the default landing selection.
@@ -690,7 +663,7 @@ def dashboard_markdown(has_runs: bool) -> str:
             '    <div id="vgr-miss-hit-breakdown" aria-live="polite"></div>',
             "  </section>",
             '  <section class="vgr-section">',
-            '    <div class="vgr-section-head"><div><p class="vgr-kicker">Established metrics</p><h2 id="vgr-core-trends-title">Core performance history</h2></div><p>Purple diamonds and dashed lines identify vLLM 0.34. The rose dashed line with square markers is the sglang unconstrained-beam comparison series. Dotted segments mark a measurement-version change.</p></div>',
+            '    <div class="vgr-section-head"><div><p class="vgr-kicker">Established metrics</p><h2 id="vgr-core-trends-title">Core performance history</h2></div><p>Purple diamonds and dashed lines identify vLLM 0.34. Dotted segments mark a measurement-version change.</p></div>',
             '    <div class="vgr-trend-grid" id="vgr-core-trend-grid" aria-live="polite"></div>',
             "  </section>",
             '  <section class="vgr-section">',
@@ -703,7 +676,7 @@ def dashboard_markdown(has_runs: bool) -> str:
             '    <div class="vgr-section-head"><div><p class="vgr-kicker">Stage execution</p><h2>Additive stage decomposition · mean only</h2></div><p>Arithmetic means over the diagnostic sample: the decomposition is additive for means, so the Statistic selector above does not apply to this section.</p></div>',
             '    <div id="vgr-stage-figure" aria-live="polite"></div>',
             "  </section>",
-            '  <section class="vgr-section"><div class="vgr-section-head"><div><p class="vgr-kicker">Methodology</p><h2>Metric definitions</h2></div><p>How to read and compare the values.</p></div><div class="vgr-methodology"><p><strong>sglang comparison series</strong>: the rose dashed series with square markers on the E2E miss/hit charts is the sglang daily unconstrained-beam run (<code>sglang.daily.v1</code>): same base model weights, dataset sample and scenario matrix as vllm-gr, unconstrained beam search without a trie/constraint mask, timed as flush → timed beam miss → untimed plain seed → timed beam hit with one outer monotonic clock and a final CUDA fence. It is an engine comparison, not a vllm-gr regression point, so it has no stage diagnostics and is not selectable in the run history.</p><p><strong>Canonical Offline E2E hit/miss</strong> measures each <code>reset → measured miss → identical measured hit</code> pair with one outer monotonic clock per call and a final CUDA completion fence. The timed interval includes construction of the API return value. The benchmark checks the returned results after timing ends.</p><p><strong>GPU compute</strong>: Prefill GPU compute sums CUDA intervals covering model-forward/compute-logits and sample/beam initialization. Decode GPU compute sums each Decode graph replay and sample/beam-advance interval. These events exclude dispatch, Decode CPU preparation, and inter-stage queue gaps. They bracket GPU enqueue clusters and are a low-overhead daily approximation; exact kernel-busy time still requires CUPTI or Nsight.</p><p><strong>Prefill / Decode device spans</strong>: collected in a smaller post-canonical pass after every official E2E sample has finished, with Worker probes disabled. Legacy points use the legacy token-loop host boundary. The persistent Beam Search pipeline records spans on the single FIFO compute stream. They include GPU compute plus device idle caused by CPU launch or queue waits. The spans are additive and sum with <strong>Host overhead</strong> back to diagnostic E2E. <strong>Prefill/Decode device wait</strong> is the corresponding span minus GPU compute. <strong>Prefill dispatch wait</strong> is submit to Prefill stage entry, <strong>Prefill / Decode CPU lead</strong> is how far CPU Decode preparation leads GPU Prefill completion, and <strong>Prefill output consumed</strong> marks the later EngineCore-visible boundary.</p><p>Daily collection uses <strong>Model Runner V2</strong>. The picker also opens V1 history, and older E2E-only V2 runs have no stage values.</p><p>The <strong>Pipeline series</strong> follows the pipeline version and Model Runner. The persistent Beam Search pipeline used <code>beam_search_v1</code> before upstream PR #784 and uses <code>beam_search</code> after it. Current GPU collection explicitly requests <code>compact</code> output. Early legacy <code>beam_search</code> runs keep their own series. The persistent Beam Search series starts at <code>2026-09-18</code>, when its stage definitions were settled.</p><p><strong>Average (Mean)</strong>: arithmetic mean over the relevant canonical or stage observations. The measurement source is shown beside every chart and comparison card.</p><p><strong>Daily trend and PRs</strong>: each date runs only that day\'s latest <code>main</code> snapshot; the system does not rerun the preceding SHA. Trend points show PRs merged since the preceding published daily snapshot.</p></div></section>',
+            '  <section class="vgr-section"><div class="vgr-section-head"><div><p class="vgr-kicker">Methodology</p><h2>Metric definitions</h2></div><p>How to read and compare the values.</p></div><div class="vgr-methodology"><p><strong>Canonical Offline E2E hit/miss</strong> measures each <code>reset → measured miss → identical measured hit</code> pair with one outer monotonic clock per call and a final CUDA completion fence. The timed interval includes construction of the API return value. The benchmark checks the returned results after timing ends.</p><p><strong>GPU compute</strong>: Prefill GPU compute sums CUDA intervals covering model-forward/compute-logits and sample/beam initialization. Decode GPU compute sums each Decode graph replay and sample/beam-advance interval. These events exclude dispatch, Decode CPU preparation, and inter-stage queue gaps. They bracket GPU enqueue clusters and are a low-overhead daily approximation; exact kernel-busy time still requires CUPTI or Nsight.</p><p><strong>Prefill / Decode device spans</strong>: collected in a smaller post-canonical pass after every official E2E sample has finished, with Worker probes disabled. Legacy points use the legacy token-loop host boundary. The persistent Beam Search pipeline records spans on the single FIFO compute stream. They include GPU compute plus device idle caused by CPU launch or queue waits. The spans are additive and sum with <strong>Host overhead</strong> back to diagnostic E2E. <strong>Prefill/Decode device wait</strong> is the corresponding span minus GPU compute. <strong>Prefill dispatch wait</strong> is submit to Prefill stage entry, <strong>Prefill / Decode CPU lead</strong> is how far CPU Decode preparation leads GPU Prefill completion, and <strong>Prefill output consumed</strong> marks the later EngineCore-visible boundary.</p><p>Daily collection uses <strong>Model Runner V2</strong>. The picker also opens V1 history, and older E2E-only V2 runs have no stage values.</p><p>The <strong>Pipeline series</strong> follows the pipeline version and Model Runner. The persistent Beam Search pipeline used <code>beam_search_v1</code> before upstream PR #784 and uses <code>beam_search</code> after it. Current GPU collection explicitly requests <code>compact</code> output. Early legacy <code>beam_search</code> runs keep their own series. The persistent Beam Search series starts at <code>2026-09-18</code>, when its stage definitions were settled.</p><p><strong>Average (Mean)</strong>: arithmetic mean over the relevant canonical or stage observations. The measurement source is shown beside every chart and comparison card.</p><p><strong>Daily trend and PRs</strong>: each date runs only that day\'s latest <code>main</code> snapshot; the system does not rerun the preceding SHA. Trend points show PRs merged since the preceding published daily snapshot.</p></div></section>',
             '  <section class="vgr-section"><div class="vgr-section-head"><div><p class="vgr-kicker">Evidence</p><h2>Run history</h2></div><p>Select a run to inspect its configuration.</p></div><div id="vgr-run-history"></div></section>',
             "</div>",
             "",

@@ -9,6 +9,7 @@ import pytest
 
 WORKTREE = Path(__file__).resolve().parents[1]
 SCRIPT = WORKTREE / "scripts" / "build_vllm_gr_dashboard.py"
+COMPARE_SCRIPT = WORKTREE / "scripts" / "build_sglang_vs_vllm_gr.py"
 SGLANG_RUN = (
     WORKTREE / "runs" / "sglang" / "L20" / "2026-12-17"
     / "daily-sglang-graph-2026-12-17-47a7e2e0-bw128-in1024-c1" / "sglang-summary.json"
@@ -17,10 +18,22 @@ VLLM_RUN = (
     WORKTREE / "runs" / "vllm-gr" / "L20" / "2026-12-16"
     / "daily-offline-2026-12-16-2a5c7533-bw128-in1024-c1-mr-v2" / "vllm-gr-summary.json"
 )
+VLLM_GR_UNCONSTRAINED = (
+    WORKTREE / "runs" / "vllm-gr-unconstrained" / "L20" / "2026-12-17"
+    / "vllm-gr-unconstrained-e2e.json"
+)
 
 
 def load_builder():
     spec = importlib.util.spec_from_file_location("build_vllm_gr_dashboard", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_compare_builder():
+    spec = importlib.util.spec_from_file_location("build_sglang_vs_vllm_gr", COMPARE_SCRIPT)
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
     spec.loader.exec_module(module)
@@ -62,27 +75,44 @@ def test_sglang_summary_rejects_wrong_backend_and_counts() -> None:
 
 
 @pytest.mark.cpu_test
-def test_discover_runs_merges_sglang_and_vllm_gr(tmp_path) -> None:
+def test_discover_runs_ignores_sglang(tmp_path) -> None:
     builder = load_builder()
     for name, source in (("vllm-gr-summary.json", VLLM_RUN), ("sglang-summary.json", SGLANG_RUN)):
         folder = tmp_path / name.removesuffix(".json")
         folder.mkdir()
         (folder / name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
     runs = builder.discover_runs(tmp_path)
-    schemas = sorted(item["summary"]["schema_version"] for item in runs)
-    assert schemas == ["sglang.daily.v1", "vllm-gr.daily.v1"]
+    assert [item["summary"]["schema_version"] for item in runs] == ["vllm-gr.daily.v1"]
 
     payload = builder.build_payload(runs)
-    assert len(payload["runs"]) == 2
-    assert {run["schema_version"] for run in payload["runs"]} == {
-        "sglang.daily.v1",
-        "vllm-gr.daily.v1",
-    }
-    # One picker row per scenario key; the vllm-gr label wins for a shared cell.
+    assert len(payload["runs"]) == 1
+    assert {run["schema_version"] for run in payload["runs"]} == {"vllm-gr.daily.v1"}
     scenario = [item for item in payload["scenarios"] if item["key"] == "bw128-in1024"][0]
     assert scenario["label"].startswith("RecIF video · beam-128")
-    # The vllm-gr-only payload fields stay vllm-gr-only.
-    assert payload["phase_version"] != "mixed"
-    assert payload["vllm_034_versions"]
-    assert all(run["scenario"]["backend"] == "sglang-offline"
-               for run in payload["runs"] if run["schema_version"] == "sglang.daily.v1")
+
+
+@pytest.mark.cpu_test
+def test_compare_builder_pairs_shared_scenarios(tmp_path) -> None:
+    builder = load_compare_builder()
+    sglang_dir = tmp_path / "runs" / "sglang"
+    sglang_dir.mkdir(parents=True)
+    (sglang_dir / "sglang-summary.json").write_text(
+        SGLANG_RUN.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    vllm_dir = tmp_path / "runs" / "vllm-gr-unconstrained"
+    vllm_dir.mkdir(parents=True)
+    (vllm_dir / "vllm-gr-unconstrained-e2e.json").write_text(
+        VLLM_GR_UNCONSTRAINED.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+
+    sglang = builder.discover_sglang(tmp_path / "runs")
+    vllm_gr = builder.discover_vllm_gr(tmp_path / "runs")
+    payload = builder.build_payload(sglang, vllm_gr)
+    assert payload["schema_version"] == "sglang-vs-vllmgr.comparison.v1"
+    assert payload["dates"] == ["2026-12-17"]
+    day = payload["days"]["2026-12-17"]
+    entry = [item for item in day["scenarios"] if item["key"] == "bw128-in1024"][0]
+    assert entry["miss"]["mean"]["sglang"] > 0 and entry["miss"]["mean"]["vllm_gr"] > 0
+    assert entry["hit"]["mean"]["delta_pct"] < 0
+    assert set(entry["miss"]) == {"mean", "p50", "p90", "p95", "p99"}
+    assert "avg" in day["summary"]["miss"]["mean"]

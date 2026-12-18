@@ -106,8 +106,12 @@ const META = { key: "e2el", label: "E2E miss", unit: "ms", measurement: "canonic
 const markersOf = (svg) =>
   [...svg.matchAll(/<title>([^<]*)<\/title>/g)]
     .map((match) => match[1])
-    .filter((title) => title.includes(" · "));
+    .filter((title) => title.includes(" · ") && /^\d{4}-\d{2}-\d{2} · /.test(title));
 const draws = (svg, prefix) => markersOf(svg).some((title) => title.startsWith(prefix));
+// The marker title carries the runtime version ahead of the pipeline label;
+// synthetic runs record no runtime, so the tooltip says so explicitly.
+const VERSION_UNRECORDED = "Version unrecorded";
+const pointTitle = (date, label) => `${date} · ${VERSION_UNRECORDED} · ${label}`;
 const emptyState = (svg) => svg.includes("vgr-empty");
 
 console.log("\n=== the predicate itself ===");
@@ -142,9 +146,9 @@ const runs = [
 console.log("\n=== the drawn chart ===");
 const svg = trend.lineChart(runs, "e2el", "mean", META);
 check("a chart was produced", !emptyState(svg) && svg.startsWith("<svg"), svg.slice(0, 60));
-check("the 09-17 V1 marker is gone", !draws(svg, `2026-09-17 · Model Runner V1`));
-check("the 09-17 legacy marker survives", draws(svg, "2026-09-17 · Legacy beam_search"));
-check("the 09-18 V1 marker survives", draws(svg, `${START_DATE} · Model Runner V1`));
+check("the 09-17 V1 marker is gone", !draws(svg, pointTitle("2026-09-17", "Model Runner V1")));
+check("the 09-17 legacy marker survives", draws(svg, pointTitle("2026-09-17", "Legacy beam_search")));
+check("the 09-18 V1 marker survives", draws(svg, pointTitle(START_DATE, "Model Runner V1")));
 check(
   "the 09-17 axis tick survives",
   svg.includes(">09-17</text>"),
@@ -196,7 +200,7 @@ const revertedTrend = loadInstrumented(reverted);
 const revertedSvg = revertedTrend.lineChart(runs, "e2el", "mean", META);
 check(
   "the 09-17 V1 marker comes back",
-  draws(revertedSvg, `2026-09-17 · Model Runner V1`),
+  draws(revertedSvg, pointTitle("2026-09-17", "Model Runner V1")),
   "if it does not, the checks above were vacuous",
 );
 check(
@@ -216,8 +220,8 @@ for (const metric of ["e2el", "e2el_hit"]) {
   const svg = trend.lineChart(paired, metric, "mean", META);
   check(`${metric}: both runner legends`, svg.includes("Model Runner V1") && svg.includes("Model Runner V2"));
   check(`${metric}: four independent markers`, markersOf(svg).length === 4);
-  check(`${metric}: renamed point keeps its V1 label`, draws(svg, "2026-11-20 · Model Runner V1"));
-  check(`${metric}: renamed point keeps its V2 label`, draws(svg, "2026-11-20 · Model Runner V2"));
+  check(`${metric}: renamed point keeps its V1 label`, draws(svg, pointTitle("2026-11-20", "Model Runner V1")));
+  check(`${metric}: renamed point keeps its V2 label`, draws(svg, pointTitle("2026-11-20", "Model Runner V2")));
   check(`${metric}: renamed points introduce no legacy line`, !svg.includes("Legacy beam_search"));
   const segments = [...svg.matchAll(/<line x1="([^"]+)" y1="([^"]+)" x2="([^"]+)" y2="([^"]+)" class="vgr-trend-line[^>]*><title>/g)];
   check(`${metric}: two temporal segments`, segments.length === 2);
