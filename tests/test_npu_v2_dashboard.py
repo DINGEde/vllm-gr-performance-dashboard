@@ -185,9 +185,9 @@ def test_builder_generates_v2_page_and_payload(tmp_path: Path) -> None:
         "miss", "hit", "miss", "hit", "miss", "hit",
     ]
     assert [item["label"] for item in payload["core_metrics"]] == [
-        "E2E first", "E2E repeat",
-        "Prefill first", "Prefill repeat",
-        "Decode first", "Decode repeat",
+        "E2E MISS", "E2E HIT",
+        "Prefill MISS", "Prefill HIT",
+        "Decode MISS", "Decode HIT",
     ]
     assert {item["key"] for item in payload["diagnostic_metrics"]} == {
         "prefill_gpu_compute_ms", "decode_gpu_compute_ms",
@@ -262,8 +262,8 @@ def test_mkdocs_registers_v2_assets_with_cache_buster() -> None:
     # renderer code under a new query string. Both the renderer script and the
     # stylesheet carry today's cache-buster; bump them together when either one
     # changes.
-    assert "npu-v2-dashboard.js?v=20261217-1" in mkdocs_yml
-    assert "npu-v2-dashboard.css?v=20261119-2" in mkdocs_yml
+    assert "npu-v2-dashboard.js?v=20261217-2" in mkdocs_yml
+    assert "npu-v2-dashboard.css?v=20261217-2" in mkdocs_yml
 
 
 @pytest.mark.cpu_test
@@ -323,7 +323,8 @@ const src = fs.readFileSync(process.argv[1], "utf8");
 const doc = { readyState: "loading", addEventListener() {} };
 const ctx = { document: doc };
 vm.runInNewContext(src.replace("  async function boot()",
-    "  globalThis.test = {renderLatest, renderConfig, renderStageFigure, lineChart}; async function boot()"), ctx);
+    "  globalThis.test = {renderLatest, renderConfig, renderStageFigure, lineChart, " +
+    "renderMissHitBreakdown, renderLatencyGrid, renderBeamProfile, renderTrendGrid}; async function boot()"), ctx);
 const run = JSON.parse(fs.readFileSync(0, "utf8")), root = {};
 ctx.test.renderLatest(root, run);
 assert.match(root.innerHTML, /Decode graph · verified/);
@@ -337,6 +338,31 @@ const measured = {...run, prefix_cache:cache, diagnostic_prefix_cache:{...cache,
 ctx.test.renderLatest(root, measured);
 assert.ok(root.innerHTML.includes("E2E cache · per batch · verified · 4/4 pairs"));
 assert.ok(root.innerHTML.includes("Diagnostic cache · per request · mismatch · 3/4 pairs"));
+assert.match(root.innerHTML, /E2E MISS/);
+assert.match(root.innerHTML, /E2E HIT/);
+assert.doesNotMatch(root.innerHTML, /(Prefill|Decode) (HIT|MISS)/);
+ctx.test.renderStageFigure(root, measured);
+assert.match(root.innerHTML, />REPEAT</);
+const good = {...measured, diagnostic_prefix_cache:{...cache, scope:"diagnostic"}};
+for (const render of [ctx.test.renderLatest, ctx.test.renderLatencyGrid]) {
+  render(root, good);
+  for (const metric of ["E2E", "Prefill", "Decode"]) {
+    for (const state of ["MISS", "HIT"]) assert.ok(root.innerHTML.includes(metric + " " + state));
+  }
+}
+ctx.test.renderStageFigure(root, good);
+assert.match(root.innerHTML, />HIT</);
+assert.match(root.innerHTML, />MISS mean</);
+ctx.test.renderMissHitBreakdown(root, good, "mean");
+assert.match(root.innerHTML, />MISS<.*>HIT</);
+ctx.test.renderBeamProfile(root, good);
+assert.match(root.innerHTML, /HIT average/);
+for (const bad of [{scope:"diagnostic"}, {observed_pairs:3}, {verified_pairs:3},
+                   {first_cached_tokens:1}, {repeat_cached_tokens:4096}, {verified:false}]) {
+  ctx.test.renderLatest(root, {...good, prefix_cache:{...cache, ...bad}});
+  assert.doesNotMatch(root.innerHTML, /E2E (MISS|HIT)/);
+  assert.match(root.innerHTML, /Decode HIT/);
+}
 ctx.test.renderConfig(root, measured);
 assert.ok(root.innerHTML.includes("repeat 3584/4096 tokens reused (87.50%)"));
 assert.ok(root.innerHTML.includes("mixed_repeat_rows"));
@@ -345,9 +371,30 @@ const nativeRun = {...run, config:{runtime:"native-ascend", block_size:128, devi
   graph:{...run.graph, workers:[{...run.graph.workers[0],prefill_replays:{TND:3, BSND:1, calls:8}}]}};
 ctx.test.renderLatest(root, {...nativeRun, prefix_cache:{...zero, status:"no_reusable_block"}});
 assert.ok(root.innerHTML.includes("no reusable KV block"));
+assert.match(root.innerHTML, /E2E MISS 1/);
+assert.match(root.innerHTML, /E2E MISS 2/);
+assert.doesNotMatch(root.innerHTML, /E2E HIT/);
 assert.ok(root.innerHTML.includes("Prefill graph · TND 3 · BSND 1 · 8 calls"));
 ctx.test.renderLatest(root, {...nativeRun, prefix_cache:{...zero, status:"control_zero"}});
 assert.ok(root.innerHTML.includes("reset control · zero reuse"));
+assert.doesNotMatch(root.innerHTML, /E2E HIT/);
+const short = {...run, prefix_cache:{...zero, status:"no_reusable_block"},
+  diagnostic_prefix_cache:{...zero, scope:"diagnostic", status:"no_reusable_block"}};
+ctx.test.renderStageFigure(root, short);
+assert.match(root.innerHTML, />MISS 2</);
+assert.doesNotMatch(root.innerHTML, />HIT/);
+const repeat = {measurement:"canonical", cache_state:"hit", key:"e2e_ms", label:"E2E repeat", unit:"ms"};
+ctx.test.renderTrendGrid(root, [{...run, date:"2026-12-15"}, good], "mean", [repeat]);
+assert.match(root.innerHTML, /<strong>E2E HIT</);
+assert.ok(root.innerHTML.includes("2026-12-15 · Repeat (unverified)"));
+assert.ok(root.innerHTML.includes(good.date + " · HIT · "));
+assert.doesNotMatch(root.innerHTML, /class="vgr-trend-line [^>]*><title>/);
+ctx.test.renderTrendGrid(root, [short], "mean", [{...repeat, label:"E2E HIT"}]);
+assert.match(root.innerHTML, /<strong>E2E MISS 2</);
+assert.doesNotMatch(root.innerHTML, /E2E HIT/);
+ctx.test.renderTrendGrid(root, [run], "mean", [{...repeat, label:"E2E HIT"}]);
+assert.ok(root.innerHTML.includes("E2E Repeat (unverified)"));
+assert.doesNotMatch(root.innerHTML, /E2E HIT/);
 ctx.test.renderConfig(root, nativeRun);
 assert.ok(root.innerHTML.includes("KV block size (tokens)"));
 assert.ok(root.innerHTML.includes("Measured Prefill · worker 0"));
