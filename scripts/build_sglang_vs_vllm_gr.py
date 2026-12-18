@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import statistics
 import sys
 from pathlib import Path
 from typing import Any
@@ -122,7 +121,14 @@ def build_day(
     for key in shared:
         sg = sglang_entries[key]
         vg = vllm_entries[key]
-        entry: dict[str, Any] = {"key": key, "_sort": vg["sort"]}
+        beam, input_tokens, batch = vg["sort"]
+        entry: dict[str, Any] = {
+            "key": key,
+            "beam": beam,
+            "batch": batch,
+            "input": input_tokens,
+            "_sort": vg["sort"],
+        }
         for metric_label in ("miss", "hit"):
             values = {}
             for percentile in PERCENTILES:
@@ -137,20 +143,6 @@ def build_day(
         scenarios.append(entry)
     scenarios.sort(key=lambda item: item.pop("_sort"))
 
-    summary: dict[str, dict[str, dict[str, float | None]]] = {"miss": {}, "hit": {}}
-    for metric_label in ("miss", "hit"):
-        for percentile in PERCENTILES:
-            deltas = [
-                entry[metric_label][percentile]["delta_pct"]
-                for entry in scenarios
-                if entry[metric_label][percentile]["delta_pct"] is not None
-            ]
-            summary[metric_label][percentile] = {
-                "avg": statistics.fmean(deltas) if deltas else None,
-                "min": min(deltas) if deltas else None,
-                "max": max(deltas) if deltas else None,
-            }
-
     sg_ref = sglang_entries[shared[0]] if shared else None
     vg_ref = vllm_entries[shared[0]] if shared else None
     engines: dict[str, Any] = {}
@@ -158,7 +150,7 @@ def build_day(
         engines["sglang"] = sg_ref["engine"]
     if vg_ref is not None:
         engines["vllm_gr"] = vg_ref["engine"]
-    return {"date": date, "engines": engines, "summary": summary, "scenarios": scenarios}
+    return {"date": date, "engines": engines, "scenarios": scenarios}
 
 
 def build_payload(
@@ -179,6 +171,18 @@ def build_payload(
         "dates": sorted(days, reverse=True),
         "days": days,
     }
+
+
+def _metric_section(metric: str, title: str) -> list[str]:
+    return [
+        f'  <section class="vgr-section" id="sglang-vs-{metric}">',
+        f'    <div class="vgr-section-head"><div><p class="vgr-kicker">Summary</p><h2>{title}</h2></div><p>Per-scenario difference (vllm-gr minus sglang, in percent) grouped by beam width and batch size, for the statistic selected above.</p></div>',
+        f'    <div id="sglang-vs-{metric}-summary" aria-live="polite"></div>',
+        '    <p class="vgr-compare-note">Values are vllm-gr minus sglang in percent; negative values mean vllm-gr is faster.</p>',
+        f'    <div class="vgr-compare-toggle-row"><button type="button" class="vgr-compare-toggle" id="sglang-vs-{metric}-scenarios-toggle" aria-expanded="false" aria-controls="sglang-vs-{metric}-scenarios">Show per-scenario table</button></div>',
+        f'    <div id="sglang-vs-{metric}-scenarios" class="vgr-compare-scenarios" hidden aria-live="polite"></div>',
+        "  </section>",
+    ]
 
 
 def dashboard_markdown(has_data: bool) -> str:
@@ -211,21 +215,16 @@ def dashboard_markdown(has_data: bool) -> str:
             '<div class="vgr-dashboard" id="sglang-vs-vllm-gr-dashboard">',
             '  <div class="vgr-toolbar">',
             '    <div class="vgr-control"><label for="sglang-vs-date">Date</label><select id="sglang-vs-date"></select></div>',
+            '    <div class="vgr-control"><label for="sglang-vs-statistic">Statistic</label><select id="sglang-vs-statistic"></select></div>',
             '    <p class="vgr-count" id="sglang-vs-count"></p>',
             "  </div>",
             '  <div id="sglang-vs-status"></div>',
-            '  <section class="vgr-section">',
-            '    <div class="vgr-section-head"><div><p class="vgr-kicker">Summary</p><h2>Mean difference by statistic</h2></div><p>Average, minimum and maximum of the per-scenario difference (vllm-gr minus sglang, in percent) for every statistic.</p></div>',
-            '    <div id="sglang-vs-summary" aria-live="polite"></div>',
-            "  </section>",
-            '  <section class="vgr-section">',
-            '    <div class="vgr-section-head"><div><p class="vgr-kicker">Per-scenario</p><h2>Full statistic comparison</h2></div><p>Each cell shows sglang&rarr;vllm-gr (difference percent) in milliseconds.</p></div>',
-            '    <div id="sglang-vs-scenarios" aria-live="polite"></div>',
-            "  </section>",
+            *_metric_section("miss", "E2E miss"),
+            *_metric_section("hit", "E2E hit"),
             '  <section class="vgr-section"><div class="vgr-section-head"><div><p class="vgr-kicker">Methodology</p><h2>Metric definitions</h2></div><p>How to read the comparison.</p></div><div class="vgr-methodology">'
             "<p><strong>sglang</strong>: unconstrained beam search through <code>sglang.Engine.generate</code> (run with <code>SGLANG_ENABLE_BEAM_DECODE_GRAPH=1</code>), timed as <code>flush_cache &#8594; timed beam miss &#8594; untimed plain seed &#8594; timed beam hit</code> with one outer monotonic clock and a final CUDA fence.</p>"
             "<p><strong>vllm-gr</strong>: unconstrained beam search through <code>GRLLM.beam_search</code> with <code>constraint_mode=none</code>, timed as <code>reset_prefix_cache &#8594; timed miss &#8594; timed hit</code> with one outer monotonic clock and a final CUDA fence.</p>"
-            "<p><strong>Comparison</strong>: both engines run the same base model weights, dataset sample (100 prompts) and scenario matrix on GPU L20. The difference is <code>(vllm-gr − sglang) / sglang × 100</code> per scenario; the summary table lists its mean, minimum and maximum across the shared scenarios. Negative values mean vllm-gr is faster.</p>"
+            "<p><strong>Comparison</strong>: both engines run the same base model weights, dataset sample (100 prompts) and scenario matrix on GPU L20. The difference is <code>(vllm-gr − sglang) / sglang × 100</code> per scenario; the summary table groups that difference by beam width and batch size and lists the group mean together with the group minimum and maximum. Negative values mean vllm-gr is faster.</p>"
             "</div></section>",
             "</div>",
             "",

@@ -115,4 +115,10 @@ def test_compare_builder_pairs_shared_scenarios(tmp_path) -> None:
     assert entry["miss"]["mean"]["sglang"] > 0 and entry["miss"]["mean"]["vllm_gr"] > 0
     assert entry["hit"]["mean"]["delta_pct"] < 0
     assert set(entry["miss"]) == {"mean", "p50", "p90", "p95", "p99"}
-    assert "avg" in day["summary"]["miss"]["mean"]
+    assert (entry["beam"], entry["batch"], entry["input"]) == (128, 1, 1024)
+    assert "summary" not in day
+    markdown = builder.dashboard_markdown(True)
+    assert "sglang-vs-statistic" in markdown
+    assert "<h2>E2E miss</h2>" in markdown and "<h2>E2E hit</h2>" in markdown
+    assert "sglang-vs-miss-scenarios-toggle" in markdown
+    assert "sglang-vs-hit-scenarios-toggle" in markdown

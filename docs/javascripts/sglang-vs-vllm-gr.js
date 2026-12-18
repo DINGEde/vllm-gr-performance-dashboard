@@ -68,21 +68,43 @@
     return numeric < 0 ? " is-faster" : " is-slower";
   }
 
-  function renderSummary(root, day, percentiles) {
-    const rows = percentiles.map((percentile) => {
-      const miss = day.summary?.miss?.[percentile] || {};
-      const hit = day.summary?.hit?.[percentile] || {};
-      return `<tr>
-        <th scope="row">${escapeHtml(percentile.toUpperCase())}</th>
-        <td class="vgr-delta-cell${deltaClass(miss.avg)}">${escapeHtml(signedPct(miss.avg))}</td>
-        <td>${escapeHtml(range(miss.min, miss.max))}</td>
-        <td class="vgr-delta-cell${deltaClass(hit.avg)}">${escapeHtml(signedPct(hit.avg))}</td>
-        <td>${escapeHtml(range(hit.min, hit.max))}</td>
-      </tr>`;
-    }).join("");
-    root.innerHTML = `<div class="vgr-breakdown-wrap"><table class="vgr-breakdown-table vgr-compare-table">
-      <thead><tr><th scope="col">Statistic</th><th scope="col">Miss mean &Delta;%</th><th scope="col">Miss min ~ max</th><th scope="col">Hit mean &Delta;%</th><th scope="col">Hit min ~ max</th></tr></thead>
-      <tbody>${rows}</tbody>
+  function groupedSummary(scenarios, metric, statistic) {
+    const groups = new Map();
+    for (const scenario of scenarios) {
+      const delta = number(scenario?.[metric]?.[statistic]?.delta_pct);
+      if (delta === null) continue;
+      const key = `${scenario.beam}:${scenario.batch}`;
+      if (!groups.has(key)) {
+        groups.set(key, { beam: scenario.beam, batch: scenario.batch, values: [] });
+      }
+      groups.get(key).values.push(delta);
+    }
+    return [...groups.values()]
+      .map((group) => ({
+        beam: group.beam,
+        batch: group.batch,
+        avg: group.values.reduce((sum, value) => sum + value, 0) / group.values.length,
+        min: Math.min(...group.values),
+        max: Math.max(...group.values),
+      }))
+      .sort((left, right) => left.beam - right.beam || left.batch - right.batch);
+  }
+
+  function renderSummary(root, scenarios, metric, statistic) {
+    const rows = groupedSummary(scenarios, metric, statistic);
+    if (!rows.length) {
+      root.innerHTML = '<div class="vgr-empty">No values are available for this selection.</div>';
+      return;
+    }
+    const body = rows.map((row) => `<tr>
+        <th scope="row">${escapeHtml(row.beam)}</th>
+        <td>${escapeHtml(row.batch)}</td>
+        <td class="vgr-delta-cell${deltaClass(row.avg)}">${escapeHtml(signedPct(row.avg))}</td>
+        <td>${escapeHtml(range(row.min, row.max))}</td>
+      </tr>`).join("");
+    root.innerHTML = `<div class="vgr-breakdown-wrap"><table class="vgr-breakdown-table vgr-compare-summary-table">
+      <thead><tr><th scope="col">Beam</th><th scope="col">Batch</th><th scope="col">Mean &Delta;% (${escapeHtml(statistic.toUpperCase())})</th><th scope="col">Min ~ Max &Delta;% (${escapeHtml(statistic.toUpperCase())})</th></tr></thead>
+      <tbody>${body}</tbody>
     </table></div>`;
   }
 
@@ -95,17 +117,14 @@
     return `${escapeHtml(ms(sglang))} <span class="vgr-compare-arrow">&rarr;</span> ${escapeHtml(ms(vllm))} <small class="vgr-delta${deltaClass(delta)}">(${escapeHtml(signedPct(delta))})</small>`;
   }
 
-  function renderScenarios(root, day, percentiles) {
+  function renderScenarios(root, scenarios, metric, statistics) {
     const header = [`<th scope="col">Scenario</th>`]
-      .concat(percentiles.map((p) => `<th scope="col">Miss ${escapeHtml(p.toUpperCase())}</th>`))
-      .concat(percentiles.map((p) => `<th scope="col">Hit ${escapeHtml(p.toUpperCase())}</th>`))
+      .concat(statistics.map((statistic) => `<th scope="col">${escapeHtml(statistic.toUpperCase())}</th>`))
       .join("");
-    const rows = (day.scenarios || []).map((scenario) => {
+    const rows = scenarios.map((scenario) => {
       const cells = [`<th scope="row">${escapeHtml(scenario.key)}</th>`];
-      for (const side of ["miss", "hit"]) {
-        for (const percentile of percentiles) {
-          cells.push(`<td>${cell(scenario?.[side]?.[percentile])}</td>`);
-        }
+      for (const statistic of statistics) {
+        cells.push(`<td>${cell(scenario?.[metric]?.[statistic])}</td>`);
       }
       return `<tr>${cells.join("")}</tr>`;
     }).join("");
@@ -114,18 +133,35 @@
     </table></div>`;
   }
 
+  function bindToggle(toggle, root) {
+    if (!toggle || !root) return;
+    toggle.addEventListener("click", () => {
+      const expanded = toggle.getAttribute("aria-expanded") === "true";
+      toggle.setAttribute("aria-expanded", String(!expanded));
+      root.hidden = expanded;
+      toggle.textContent = expanded ? "Show per-scenario table" : "Hide per-scenario table";
+    });
+  }
+
   function initDashboard(data) {
     const root = document.getElementById("sglang-vs-vllm-gr-dashboard");
     if (!root) return;
     const dateSelect = document.getElementById("sglang-vs-date");
+    const statisticSelect = document.getElementById("sglang-vs-statistic");
     const count = document.getElementById("sglang-vs-count");
     const status = document.getElementById("sglang-vs-status");
-    const summaryRoot = document.getElementById("sglang-vs-summary");
-    const scenariosRoot = document.getElementById("sglang-vs-scenarios");
     const dates = Array.isArray(data.dates) ? data.dates : [];
-    const percentiles = Array.isArray(data.percentiles)
+    const statistics = Array.isArray(data.percentiles)
       ? data.percentiles
       : ["mean", "p50", "p90", "p95", "p99"];
+    const sections = {};
+    for (const metric of ["miss", "hit"]) {
+      sections[metric] = {
+        summary: document.getElementById(`sglang-vs-${metric}-summary`),
+        scenarios: document.getElementById(`sglang-vs-${metric}-scenarios`),
+        toggle: document.getElementById(`sglang-vs-${metric}-scenarios-toggle`),
+      };
+    }
     if (!dates.length) {
       if (count) count.textContent = "No comparison dates";
       return;
@@ -134,6 +170,13 @@
       .map((date) => `<option value="${escapeHtml(date)}">${escapeHtml(date)}</option>`)
       .join("");
     dateSelect.value = dates[0];
+    statisticSelect.innerHTML = statistics
+      .map((statistic) => `<option value="${escapeHtml(statistic)}">${escapeHtml(statistic.toUpperCase())}</option>`)
+      .join("");
+    statisticSelect.value = statistics[0];
+    for (const metric of ["miss", "hit"]) {
+      bindToggle(sections[metric].toggle, sections[metric].scenarios);
+    }
 
     function render() {
       const day = data.days?.[dateSelect.value];
@@ -141,20 +184,25 @@
         if (status) status.innerHTML = '<div class="vgr-empty">No comparison data for this date.</div>';
         return;
       }
+      const statistic = statisticSelect.value;
+      const scenarios = day.scenarios || [];
       const engines = day.engines || {};
       const sglangVersion = engines.sglang?.version || "unknown";
       const vllmVersion = engines.vllm_gr?.version || "unknown";
       if (count) {
-        count.textContent = `${day.scenarios.length} shared scenario${day.scenarios.length === 1 ? "" : "s"}`;
+        count.textContent = `${scenarios.length} shared scenario${scenarios.length === 1 ? "" : "s"}`;
       }
       if (status) {
         status.innerHTML = `<p class="vgr-compare-meta">${escapeHtml(day.date)} · sglang ${escapeHtml(sglangVersion)} · vllm-gr ${escapeHtml(vllmVersion)}</p>`;
       }
-      renderSummary(summaryRoot, day, percentiles);
-      renderScenarios(scenariosRoot, day, percentiles);
+      for (const metric of ["miss", "hit"]) {
+        renderSummary(sections[metric].summary, scenarios, metric, statistic);
+        renderScenarios(sections[metric].scenarios, scenarios, metric, statistics);
+      }
     }
 
     dateSelect.addEventListener("change", render);
+    statisticSelect.addEventListener("change", render);
     render();
   }
 
