@@ -1,6 +1,6 @@
 # sglang VS vllm-gr
 
-Unconstrained beam-search comparison between sglang and vllm-gr on GPU `L20`. Both engines run the same base model weights, dataset sample and scenario matrix with no trie/constraint mask. Values are canonical offline E2E miss/hit latencies in milliseconds; deltas are vllm-gr minus sglang in percent.
+Unconstrained beam-search comparison between sglang and vllm-gr on GPU `L20`. Both engines run the same base model weights, dataset sample and scenario matrix with no trie/constraint mask. Values are canonical offline E2E miss/hit latencies in milliseconds; deltas are (vllm-gr − sglang) / sglang × 100.
 
 <div class="vgr-dashboard" id="sglang-vs-vllm-gr-dashboard">
   <div class="vgr-toolbar">
@@ -10,16 +10,16 @@ Unconstrained beam-search comparison between sglang and vllm-gr on GPU `L20`. Bo
   </div>
   <div id="sglang-vs-status"></div>
   <section class="vgr-section" id="sglang-vs-miss">
-    <div class="vgr-section-head"><div><p class="vgr-kicker">Summary</p><h2>E2E miss</h2></div><p>Per-scenario difference (vllm-gr minus sglang, in percent) grouped by beam width and batch size, for the statistic selected above.</p></div>
+    <div class="vgr-section-head"><div><p class="vgr-kicker">Summary</p><h2>E2E miss</h2></div><p>Per-scenario difference (vllm-gr − sglang) / sglang × 100, grouped by beam width and batch size, for the statistic selected above.</p></div>
     <div id="sglang-vs-miss-summary" aria-live="polite"></div>
-    <p class="vgr-compare-note">Values are vllm-gr minus sglang in percent; negative values mean vllm-gr is faster.</p>
+    <p class="vgr-compare-note">Values are (vllm-gr − sglang) / sglang × 100; negative values mean vllm-gr is faster.</p>
     <div class="vgr-compare-toggle-row"><button type="button" class="vgr-compare-toggle" id="sglang-vs-miss-scenarios-toggle" aria-expanded="false" aria-controls="sglang-vs-miss-scenarios">Show per-scenario table</button></div>
     <div id="sglang-vs-miss-scenarios" class="vgr-compare-scenarios" hidden aria-live="polite"></div>
   </section>
   <section class="vgr-section" id="sglang-vs-hit">
-    <div class="vgr-section-head"><div><p class="vgr-kicker">Summary</p><h2>E2E hit</h2></div><p>Per-scenario difference (vllm-gr minus sglang, in percent) grouped by beam width and batch size, for the statistic selected above.</p></div>
+    <div class="vgr-section-head"><div><p class="vgr-kicker">Summary</p><h2>E2E hit</h2></div><p>Per-scenario difference (vllm-gr − sglang) / sglang × 100, grouped by beam width and batch size, for the statistic selected above.</p></div>
     <div id="sglang-vs-hit-summary" aria-live="polite"></div>
-    <p class="vgr-compare-note">Values are vllm-gr minus sglang in percent; negative values mean vllm-gr is faster.</p>
+    <p class="vgr-compare-note">Values are (vllm-gr − sglang) / sglang × 100; negative values mean vllm-gr is faster.</p>
     <div class="vgr-compare-toggle-row"><button type="button" class="vgr-compare-toggle" id="sglang-vs-hit-scenarios-toggle" aria-expanded="false" aria-controls="sglang-vs-hit-scenarios">Show per-scenario table</button></div>
     <div id="sglang-vs-hit-scenarios" class="vgr-compare-scenarios" hidden aria-live="polite"></div>
   </section>

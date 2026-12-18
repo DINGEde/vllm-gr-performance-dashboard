@@ -176,9 +176,9 @@ def build_payload(
 def _metric_section(metric: str, title: str) -> list[str]:
     return [
         f'  <section class="vgr-section" id="sglang-vs-{metric}">',
-        f'    <div class="vgr-section-head"><div><p class="vgr-kicker">Summary</p><h2>{title}</h2></div><p>Per-scenario difference (vllm-gr minus sglang, in percent) grouped by beam width and batch size, for the statistic selected above.</p></div>',
+        f'    <div class="vgr-section-head"><div><p class="vgr-kicker">Summary</p><h2>{title}</h2></div><p>Per-scenario difference (vllm-gr − sglang) / sglang × 100, grouped by beam width and batch size, for the statistic selected above.</p></div>',
         f'    <div id="sglang-vs-{metric}-summary" aria-live="polite"></div>',
-        '    <p class="vgr-compare-note">Values are vllm-gr minus sglang in percent; negative values mean vllm-gr is faster.</p>',
+        '    <p class="vgr-compare-note">Values are (vllm-gr − sglang) / sglang × 100; negative values mean vllm-gr is faster.</p>',
         f'    <div class="vgr-compare-toggle-row"><button type="button" class="vgr-compare-toggle" id="sglang-vs-{metric}-scenarios-toggle" aria-expanded="false" aria-controls="sglang-vs-{metric}-scenarios">Show per-scenario table</button></div>',
         f'    <div id="sglang-vs-{metric}-scenarios" class="vgr-compare-scenarios" hidden aria-live="polite"></div>',
         "  </section>",
@@ -190,7 +190,7 @@ def dashboard_markdown(has_data: bool) -> str:
         "Unconstrained beam-search comparison between sglang and vllm-gr on GPU `L20`. "
         "Both engines run the same base model weights, dataset sample and scenario matrix "
         "with no trie/constraint mask. Values are canonical offline E2E miss/hit latencies "
-        "in milliseconds; deltas are vllm-gr minus sglang in percent."
+        "in milliseconds; deltas are (vllm-gr − sglang) / sglang × 100."
     )
     if not has_data:
         return "\n".join(
