@@ -220,9 +220,11 @@ def build_v1_constraint_config(
     candidate_width: int,
     max_decode_steps: int,
     batch_size: int,
+    input_length: int,
     execution: str,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """Compile the canonical NPU constraint resource before timed requests."""
+    from vllm_gr.config.models import DEFAULT_PREFILL_TOKEN_BUCKETS
     from vllm_gr.constraints.artifact_builder import build_single_trie_artifact
 
     artifact.parent.mkdir(parents=True, exist_ok=True)
@@ -250,6 +252,10 @@ def build_v1_constraint_config(
         "constraint_table": constraint_table,
         "decode_graph_batch_size": batch_size,
     }
+    # TND uses the whole cold batch. Keep the smaller buckets for prefix hits.
+    prefill_tokens = batch_size * input_length
+    if execution == "graph" and prefill_tokens > DEFAULT_PREFILL_TOKEN_BUCKETS[-1]:
+        config["prefill_token_buckets"] = [*DEFAULT_PREFILL_TOKEN_BUCKETS, prefill_tokens]
     return config, {
         "path": str(artifact.resolve()),
         "artifact_digest": artifact_digest,
@@ -1150,6 +1156,7 @@ def main() -> int:
         candidate_width=candidate_width,
         max_decode_steps=schedule["generated_steps"],
         batch_size=args.batch_size,
+        input_length=args.input_length,
         execution=args.execution,
     )
     if args.execution == "graph" and args.dynamic_beam_widths and generated_steps > 1:
@@ -1458,6 +1465,7 @@ def main() -> int:
             "block_size": block_size,
             "reset_before_repeat": args.reset_before_repeat,
             "prefill_graph_enabled": args.execution == "graph",
+            "prefill_token_buckets": v1_config.get("prefill_token_buckets"),
             "beam_batch_sizes": v1_config.get("beam_batch_sizes"),
             "npu_execution": args.execution,
             "catalog_path": str(args.catalog.resolve()),

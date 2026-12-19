@@ -456,8 +456,17 @@ def test_ascend_v2_telemetry(benchmark, monkeypatch, tmp_path, failure):
 
 
 @pytest.mark.cpu_test
-@pytest.mark.parametrize("mode, batch", [("graph", 4), ("eager", 1)])
-def test_native_config_uses_platform_and_upstream_builder(benchmark, tmp_path, monkeypatch, mode, batch):
+@pytest.mark.parametrize("mode, batch, length, extra_bucket", [
+    ("graph", 1, 5120, None),
+    ("graph", 4, 2048, None),
+    ("graph", 2, 5120, 10240),
+    ("graph", 4, 5120, 20480),
+    ("graph", 4, 10240, 40960),
+    ("eager", 1, 10240, None),
+])
+def test_native_config_uses_platform_and_upstream_builder(
+    benchmark, tmp_path, monkeypatch, mode, batch, length, extra_bucket,
+):
     import sys
     from types import SimpleNamespace as NS
 
@@ -467,11 +476,14 @@ def test_native_config_uses_platform_and_upstream_builder(benchmark, tmp_path, m
         assert args == (model.resolve(), catalog.resolve(), table)
         return "artifact", "tokenizer"
 
+    buckets = (128, 256, 512, 1024, 5120, 8192)
+    monkeypatch.setitem(sys.modules, "vllm_gr.config.models",
+                        NS(DEFAULT_PREFILL_TOKEN_BUCKETS=buckets))
     monkeypatch.setitem(sys.modules, "vllm_gr.constraints.artifact_builder",
                         NS(build_single_trie_artifact=compile_table))
     config, resource = benchmark.build_v1_constraint_config(
         model=model, catalog=catalog, artifact=table, beam_width=256, candidate_width=256,
-        max_decode_steps=3, batch_size=batch, execution=mode,
+        max_decode_steps=3, batch_size=batch, input_length=length, execution=mode,
     )
     assert resource["tokenizer_digest"] == "tokenizer"
     assert config["constraint_table"]["backend"] == "platform"
@@ -479,11 +491,15 @@ def test_native_config_uses_platform_and_upstream_builder(benchmark, tmp_path, m
     assert config["decode_graph_batch_size"] == batch
     assert config["prefill_graph_enabled"] == config["beam_graph_enabled"] == (mode == "graph")
     kwargs = benchmark.build_engine_kwargs(
-        model=str(model), beam_width=256, batch_size=batch, input_length=10240,
+        model=str(model), beam_width=256, batch_size=batch, input_length=length,
         max_model_len=16384, candidate_width=256, execution=mode, v1_config=config,
     )
     assert kwargs["gr"] is config and "additional_config" not in kwargs
-    assert kwargs["max_num_batched_tokens"] >= batch * 10240
+    assert kwargs["max_num_batched_tokens"] >= batch * length
+    if extra_bucket is None:
+        assert "prefill_token_buckets" not in kwargs["gr"]
+    else:
+        assert kwargs["gr"]["prefill_token_buckets"] == [*buckets, extra_bucket]
 
 
 @pytest.mark.cpu_test
