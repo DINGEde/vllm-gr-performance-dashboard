@@ -1,0 +1,1547 @@
+{
+  "schema_version": "vllm-gr.daily.v1",
+  "run": {
+    "id": "daily-offline-2026-12-21-bde5b1b5-bw256-in5120-b4-c1-runtime-036-dec21-r1-145113-3340294-mr-v2",
+    "date": "2026-12-21",
+    "started_at": "2026-12-21T16:12:33.097318+08:00",
+    "finished_at": "2026-12-21T16:16:48.353419+08:00",
+    "status": "success",
+    "trend_eligible": true,
+    "baseline_eligible": true,
+    "qualification_reasons": [],
+    "notes": [
+      "Offline GRLLM.beam_search with output_mode=compact, max_concurrency=1, and 4 prompts per call. E2E measures wall time for the entire batch.",
+      "Canonical E2E uses an outer perf_counter_ns and a final CUDA synchronization. It is sampled before stage instrumentation.",
+      "Each canonical sample is a cold-cache call followed by an identical warm-cache call.",
+      "Offline E2E excludes HTTP, SSE, serialization, and network round-trip overhead.",
+      "Internal stage values come from a separate post-canonical diagnostic sample.",
+      "Prefill and Decode are CUDA device-timeline intervals on one FIFO compute stream. Together with host_overhead they sum to diagnostic E2E. Decode includes device idle inside the Decode stage.",
+      "Worker pipeline comes from a separate post-matrix process; formal E2E and post-canonical stage metrics remain unchanged.",
+      "Backfill for the upstream main snapshot dated 2026-12-21. Measured on 2026-12-21T16:12:33.097318+08:00 with vLLM 0.36.0rc0."
+    ]
+  },
+  "source": {
+    "repository": "vllm-gr",
+    "git_sha": "bde5b1b5e43f68a72446551dab2730cad522167c",
+    "git_subject": "[Ascend][Test] Add a fixed-depth SID reference and check Beam ancestry (#1198)",
+    "branch": "main",
+    "tracked_clean": true,
+    "change_since_previous": {
+      "previous_git_sha": "a6486594ccb3bcaddd54fe05b34d79b287b73416",
+      "current_git_sha": "bde5b1b5e43f68a72446551dab2730cad522167c",
+      "comparison_scope": "previous successful daily HEAD to current daily HEAD",
+      "commit_count": 2,
+      "commits": [
+        {
+          "git_sha": "d2addb7da0fc69fee530485c0833326fb0d1cae4",
+          "subject": "[Perf][NPU] Upload Beam session inputs in one transfer on Ascend (#1221)",
+          "committed_at": "2026-12-20T20:35:55+08:00",
+          "pull_request_numbers": [
+            1221
+          ]
+        },
+        {
+          "git_sha": "bde5b1b5e43f68a72446551dab2730cad522167c",
+          "subject": "[Ascend][Test] Add a fixed-depth SID reference and check Beam ancestry (#1198)",
+          "committed_at": "2026-12-20T06:19:19-08:00",
+          "pull_request_numbers": [
+            1198
+          ]
+        }
+      ],
+      "pull_requests": [
+        {
+          "number": 1221,
+          "title": "[Perf][NPU] Upload Beam session inputs in one transfer on Ascend",
+          "url": "https://github.com/JiusiServe/vllm-gr/pull/1221",
+          "git_sha": "d2addb7da0fc69fee530485c0833326fb0d1cae4"
+        },
+        {
+          "number": 1198,
+          "title": "[Ascend][Test] Add a fixed-depth SID reference and check Beam ancestry",
+          "url": "https://github.com/JiusiServe/vllm-gr/pull/1198",
+          "git_sha": "bde5b1b5e43f68a72446551dab2730cad522167c"
+        }
+      ],
+      "previous_is_ancestor": true
+    }
+  },
+  "environment": {
+    "host": "L20",
+    "hardware": "L20",
+    "gpu": {
+      "count": 1,
+      "name": "NVIDIA L20",
+      "memory_mib": 46068,
+      "driver_version": "570.211.01"
+    },
+    "container": {
+      "name": "vllm-gr-benchmark-036-daily",
+      "image": "public.ecr.aws/q9t5s3a7/vllm-ci-test-repo:vllm-gr-bde5b1b5e43f68a72446551dab2730cad522167c",
+      "image_digest": "public.ecr.aws/q9t5s3a7/vllm-ci-test-repo@sha256:fcdd002d91658920670db2c43b2825639053ebab5b254ef749235a810042fcc7"
+    },
+    "runtime": {
+      "vllm_version": "0.36.0rc0",
+      "vllm_gr_version": "0.36.0rc0",
+      "torch_version": "2.14.0+cu130",
+      "cuda_forward_compat": true
+    }
+  },
+  "model": {
+    "id": "OpenOneRec/OneRec-1.7B",
+    "revision": null,
+    "generation_config_source": "model"
+  },
+  "dataset": {
+    "name": "OpenOneRec/OpenOneRec-RecIF",
+    "kind": "real",
+    "representative": true,
+    "task": "video",
+    "path": "/daily-benchmark/data/video/video_test.parquet",
+    "revision": "8f7cf2ee0b949e955a87a708d02024687be232c8",
+    "sha256": "66079915e3c3daab7df3487f9babb658df99ec1672c3ef42d7893d87cef2e6d8",
+    "selection": {
+      "strategy": "seeded-sample",
+      "seed": 42,
+      "sample_count": 100,
+      "sample_ids_sha256": "48ed79ffcb501b982ec4343816e45477264c362781eb0881a066cf45be0f1afa",
+      "shuffle": true
+    }
+  },
+  "scenario": {
+    "key": "bw256-in5120-b4",
+    "name": "RecIF video · beam-256 · input-5120 · batch-4 · offline-c1",
+    "execution_mode": "offline",
+    "endpoint": "GRLLM.beam_search",
+    "beam_api": "beam_search",
+    "beam_execution_mode": "v1",
+    "pipeline_version": "beam-search-v1-async-final-output-pr396",
+    "output_mode": "compact",
+    "backend": "vllm-gr-offline",
+    "num_prompts": 100,
+    "max_concurrency": 1,
+    "request_rate": "sequential",
+    "beam_search": true,
+    "n": 256,
+    "input_tokens_target": 5120,
+    "batch_size": 4,
+    "input_tokens_observed": {
+      "min": 5119,
+      "mean": 5119.0,
+      "max": 5119
+    },
+    "sweep": {
+      "axis": "batch_size",
+      "beam_width": 256,
+      "input_tokens": 5120,
+      "batch_size": 4
+    },
+    "warmup_requests": 10,
+    "server_args": {
+      "attention_backend": "CUSTOM",
+      "beam_graph_enabled": true,
+      "beam_max_width": 256,
+      "max_logprobs": 256,
+      "candidate_width": 256,
+      "max_top_k": 256,
+      "max_decode_steps": 3,
+      "model_runner": "v2",
+      "model_runner_classes": [
+        "vllm_gr.v1.worker.cuda.v2.model_runner.CudaGRModelRunnerV2"
+      ],
+      "compilation_config": {
+        "cudagraph_capture_sizes": [
+          1,
+          2,
+          4,
+          8,
+          16,
+          32,
+          64,
+          128,
+          256,
+          20480
+        ]
+      },
+      "graph_execution": [
+        {
+          "runner": "CudaGRModelRunnerV2",
+          "beam_graph_enabled": true,
+          "beam_max_width": 256,
+          "captured_widths": [
+            256,
+            512,
+            1024
+          ],
+          "full_dispatches": 0,
+          "gr_prefill_dispatches": {},
+          "prefill_graph_captured_buckets": [
+            1,
+            2,
+            4,
+            8,
+            16,
+            32,
+            64,
+            128,
+            256,
+            20480
+          ],
+          "prefill_graph_captured_shapes": [
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              1,
+              4
+            ],
+            [
+              1,
+              8
+            ],
+            [
+              1,
+              16
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              1,
+              64
+            ],
+            [
+              1,
+              128
+            ],
+            [
+              1,
+              256
+            ],
+            [
+              1,
+              20480
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              4
+            ],
+            [
+              2,
+              8
+            ],
+            [
+              2,
+              16
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              2,
+              64
+            ],
+            [
+              2,
+              128
+            ],
+            [
+              2,
+              256
+            ],
+            [
+              2,
+              20480
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              8
+            ],
+            [
+              4,
+              16
+            ],
+            [
+              4,
+              32
+            ],
+            [
+              4,
+              64
+            ],
+            [
+              4,
+              128
+            ],
+            [
+              4,
+              256
+            ],
+            [
+              4,
+              20480
+            ]
+          ],
+          "prefill_graph_piecewise_buckets": [
+            1,
+            2,
+            4,
+            8,
+            16,
+            32,
+            64,
+            128,
+            256,
+            20480
+          ],
+          "prefill_graph_full_capture_failures": {},
+          "prefill_graph_full_dispatches": 110,
+          "prefill_graph_piecewise_dispatches": 0,
+          "prefill_graph_none_dispatches": 0
+        }
+      ],
+      "prefill_graph_enabled": true,
+      "prefill_token_buckets": [
+        1,
+        2,
+        4,
+        8,
+        16,
+        32,
+        64,
+        128,
+        256,
+        20480
+      ],
+      "prefill_graph_max_bucket": 20480,
+      "prefill_graph_bucket_step": null,
+      "prefill_graph_kv_bound": 4096,
+      "prefill_graph_capture_num_reqs": [
+        1,
+        2,
+        4
+      ],
+      "max_num_seqs": 4,
+      "max_num_batched_tokens": 40960,
+      "max_model_len": 40960,
+      "scheduling_policy": "fcfs",
+      "gpu_memory_utilization": 0.5,
+      "catalog_path": "/opt/vllm-gr/test_profilling/video_constraint_triples.json",
+      "constraint_backend": "constraint_table",
+      "beam_api": "beam_search",
+      "endpoint": "GRLLM.beam_search",
+      "output_mode": "compact",
+      "beam_execution_mode": "v1",
+      "pipeline_version": "beam-search-v1-async-final-output-pr396",
+      "constraint_resource": {
+        "path": "/daily-benchmark/results/daily/daily-offline-matrix-2026-12-21-bde5b1b5-c1-runtime-036-dec21-r1-145113-3340294/daily-offline-2026-12-21-bde5b1b5-bw256-in5120-b4-c1-runtime-036-dec21-r1-145113-3340294-mr-v2/constraint-table-v1.safetensors",
+        "artifact_digest": "sha256:d0c2084141c66524636e63b019f4d7e4b75b09523d640e3ef4f4d3cac19875d2",
+        "tokenizer_digest": "sha256:cf2892b388c73aa920128be39fe39bee4aeebbf14d55251756022d4faa267e7a"
+      },
+      "batch_size": 4,
+      "single_request": false,
+      "beam_engine_driven": null,
+      "beam_short_suffix_attention": true
+    },
+    "benchmark_args": {
+      "prompt_token_ids_sha256": "8df6b4fcd5d32eda6e183db7ac97195e931c5b5d654654fab5b83522f0a67676",
+      "temperature": 0,
+      "max_tokens": 5,
+      "generated_steps": 3,
+      "dynamic_beam_widths": null,
+      "per_parent_beam_widths": null,
+      "result_width": null,
+      "candidate_width": 256,
+      "phase_definition": {
+        "version": "vllm-gr-canonical-beam-search-v1-e2e-v1",
+        "e2e": "unmodified direct GRLLM.beam_search call start through CUDA-complete return",
+        "cache_protocol": "paired cold miss followed by identical warm hit",
+        "internal_stages": "reported separately from post-canonical diagnostic samples"
+      },
+      "stage_phase_definition": {
+        "version": "vllm-gr-model-runner-v2-gpu-compute-v1",
+        "e2e": "instrumented direct GRLLM.beam_search call start through return",
+        "prefill": "CUDA event interval on the engine compute stream: entry to the PREFILL GPUBeamStageRunner.execute through output-producing PREFILL sample completion; excludes frontend dispatch",
+        "decode": "CUDA event interval on the engine compute stream: entry to the first DECODE GPUBeamStageRunner.execute through the last Decode sample completion; excludes Prefill by stream ordering and includes device idle inside Decode",
+        "prefill_gpu_compute": "sum of CUDA event intervals from Prefill model forward or graph replay through Prefill stage execute return, plus the output-producing sample/beam initialization window; excludes dispatch and the execute-to-sample gap, and is an upper bound on Prefill GPU busy time because the host tail after the last enqueue falls inside it",
+        "decode_gpu_compute": "sum of per-stage CUDA event intervals covering Decode graph replay and sample/beam advance, or the eager Decode forward when the beam graph is disabled; excludes CPU prepare, inter-stage queue gaps, and the per-dispatch model.compute_logits that runs outside the replayed graph and therefore lands in Decode device idle",
+        "device_idle": "device stage span minus the measured GPU compute clusters; a residual rather than an independent measurement, holding CPU launch bubbles, queue waits, and any GPU work outside those windows",
+        "prefill_dispatch": "host wall from the post-synchronize submit anchor through entry to the PREFILL GPUBeamStageRunner.execute; a subset of host_overhead, so it must not be added to prefill_gpu_compute, decode_gpu_compute, and host_overhead",
+        "prefill_cpu_lead": "host look-ahead depth: how far the CPU had advanced into first-Decode preparation before the GPU finished Prefill",
+        "host_overhead": "e2e minus both device intervals: frontend dispatch, EngineCore queueing, and terminal collection; the asynchronous-scheduling signal, and the one host term Prefill dispatch is already inside",
+        "prefill_output_consumed": "diagnostic only: submit boundary through completion of the output-producing PREFILL AsyncGPUBeamOutput; includes async lookahead queue delay",
+        "average": "arithmetic mean over post-canonical diagnostic observations",
+        "decode_cache_semantics": "common phase; miss/hit are repeated observations, not additive components",
+        "device_state_semantics": "Prefill and Decode are CUDA device-timeline intervals on a single FIFO compute stream; they are additive and sum with host_overhead back to e2e"
+      },
+      "measurement_mode": "canonical-with-posthoc-diagnostic",
+      "instrumentation": {
+        "canonical": "top-level perf_counter_ns plus final CUDA completion fence; no profiler or internal monkeypatch",
+        "diagnostic": "post-canonical Beam Search CUDA event pairs bracketing the Prefill and Decode stages on the engine compute stream",
+        "canonical_contaminated_by_diagnostic": false
+      },
+      "diagnostic_prompts": 20,
+      "cache_protocol": "paired-reset-then-repeat",
+      "metric_percentiles": [
+        50,
+        90,
+        95,
+        99
+      ],
+      "save_detailed": true
+    }
+  },
+  "results": {
+    "requests": {
+      "completed": 100,
+      "failed": 0
+    },
+    "duration_seconds": 20.304615526000003,
+    "tokens": {
+      "input_total": 511900,
+      "output_total": 128000,
+      "output_semantics": "beam-aggregate"
+    },
+    "throughput": {
+      "requests_per_second": 4.9249886003480485,
+      "output_tokens_per_second": 6303.985408445502,
+      "total_tokens_per_second": 31515.00205362716
+    },
+    "latency_ms": {
+      "e2el": {
+        "mean": 812.18462104,
+        "std": 2.688340012570357,
+        "p50": 814.035224,
+        "p90": 814.4439212,
+        "p95": 814.5739312000001,
+        "p99": 816.230235,
+        "unit": "ms"
+      },
+      "e2el_hit": {
+        "mean": 118.53214200000001,
+        "std": 0.35858807816891985,
+        "p50": 118.388143,
+        "p90": 118.91824539999999,
+        "p95": 119.3819058,
+        "p99": 119.59837492,
+        "unit": "ms"
+      },
+      "prefill_miss": {
+        "mean": 707.4094451904297,
+        "std": 0.04602578241694264,
+        "p50": 707.3990173339844,
+        "p90": 707.4658142089844,
+        "p95": 707.482534790039,
+        "p99": 707.5120831298827,
+        "unit": "ms"
+      },
+      "prefill_hit": {
+        "mean": 15.123580837249756,
+        "std": 0.11383635588464286,
+        "p50": 15.077888011932373,
+        "p90": 15.349161529541016,
+        "p95": 15.409612846374513,
+        "p99": 15.416617240905762,
+        "unit": "ms"
+      },
+      "prefill": {
+        "mean": 361.2665130138397,
+        "std": 346.14294306594155,
+        "p50": 361.3696150779724,
+        "p90": 707.4392944335938,
+        "p95": 707.4649932861328,
+        "p99": 707.5043072509766,
+        "unit": "ms"
+      },
+      "decode": {
+        "mean": 88.47497520446777,
+        "std": 0.012905659378231304,
+        "p50": 88.47383880615234,
+        "p90": 88.49008483886718,
+        "p95": 88.49385147094726,
+        "p99": 88.50414443969726,
+        "unit": "ms"
+      }
+    },
+    "beam_search": {
+      "requests": 80,
+      "prefill_mean_ms": 361.2665130138397,
+      "decode_mean_ms": 88.47497520446777
+    },
+    "cpu_pipeline_detail": {
+      "schema_version": "vllm-gr.cpu-timing.v1",
+      "method": "perf_counter_ns + thread_time_ns; in-memory aggregation; flush at worker shutdown",
+      "hot_path_io": false,
+      "perturbation_validation": {
+        "status": "pending",
+        "method": "same-scenario LIGHTWEIGHT_TIMING=0 versus 1",
+        "limits_percent": {
+          "p50": 2.0,
+          "p90": 3.0,
+          "p99": 5.0
+        }
+      },
+      "source_files": 1,
+      "capabilities": {
+        "prefill_graph_config_source": "gr",
+        "kv_bound_override_supported": true,
+        "constrained_prelaunch_available": false,
+        "gpu_prefill_graph_runner_available": false,
+        "beam_search_v1_timing": true
+      },
+      "path_verification": {
+        "prefill_graph_replay_counts": {},
+        "prefill_graph_fallback_counts": {},
+        "constraint_counts": {
+          "constraint_prepare": 0,
+          "constraint_prelaunch": 0,
+          "constraint_consume_prelaunched": 0,
+          "constraint_try_sample": 0
+        },
+        "constrained_prelaunch_observed": false,
+        "ordinary_constraint_fallback_observed": false
+      },
+      "metrics": {
+        "scheduler_schedule": {
+          "count": 80,
+          "wall_mean_ms": 0.504517825,
+          "wall_p50_ms": 0.22669699999999998,
+          "wall_p90_ms": 1.6296066999999999,
+          "wall_p99_ms": 1.6834756199999996,
+          "wall_total_ms": 40.361426,
+          "thread_cpu_mean_ms": 0.5047288,
+          "thread_cpu_p50_ms": 0.2268905,
+          "thread_cpu_total_ms": 40.378304,
+          "unit": "ms"
+        },
+        "prepare_inputs": {
+          "count": 20,
+          "wall_mean_ms": 0.69555685,
+          "wall_p50_ms": 0.6683125,
+          "wall_p90_ms": 0.7470183,
+          "wall_p99_ms": 1.0571243699999995,
+          "wall_total_ms": 13.911137,
+          "thread_cpu_mean_ms": 0.69589955,
+          "thread_cpu_p50_ms": 0.6686179999999999,
+          "thread_cpu_total_ms": 13.917991,
+          "unit": "ms"
+        },
+        "prepare_attn_buffers": {
+          "count": 20,
+          "wall_mean_ms": 0.19156355,
+          "wall_p50_ms": 0.1777395,
+          "wall_p90_ms": 0.20777790000000015,
+          "wall_p99_ms": 0.30803556,
+          "wall_total_ms": 3.831271,
+          "thread_cpu_mean_ms": 0.1871986,
+          "thread_cpu_p50_ms": 0.178195,
+          "thread_cpu_total_ms": 3.743972,
+          "unit": "ms"
+        },
+        "prepare_attn_metadata": {
+          "count": 20,
+          "wall_mean_ms": 0.18825565,
+          "wall_p50_ms": 0.176903,
+          "wall_p90_ms": 0.20408410000000005,
+          "wall_p99_ms": 0.32061501999999986,
+          "wall_total_ms": 3.765113,
+          "thread_cpu_mean_ms": 0.18884575,
+          "thread_cpu_p50_ms": 0.1774715,
+          "thread_cpu_total_ms": 3.776915,
+          "unit": "ms"
+        },
+        "model_state_prepare_inputs": {
+          "count": 20,
+          "wall_mean_ms": 0.0024201,
+          "wall_p50_ms": 0.0024295000000000002,
+          "wall_p90_ms": 0.002604,
+          "wall_p99_ms": 0.0028388999999999997,
+          "wall_total_ms": 0.048402,
+          "thread_cpu_mean_ms": 0.00244735,
+          "thread_cpu_p50_ms": 0.00243,
+          "thread_cpu_total_ms": 0.048947,
+          "unit": "ms"
+        },
+        "run_fullgraph": {
+          "count": 20,
+          "wall_mean_ms": 0.16970079999999998,
+          "wall_p50_ms": 0.198207,
+          "wall_p90_ms": 0.2583359000000001,
+          "wall_p99_ms": 0.6001628299999995,
+          "wall_total_ms": 3.394016,
+          "thread_cpu_mean_ms": 0.1700399,
+          "thread_cpu_p50_ms": 0.19849,
+          "thread_cpu_total_ms": 3.400798,
+          "unit": "ms"
+        },
+        "gr_v2_prefill_logits": {
+          "count": 20,
+          "wall_mean_ms": 38.45282105,
+          "wall_p50_ms": 2.9118765,
+          "wall_p90_ms": 3.6457142000000045,
+          "wall_p99_ms": 575.7266135299991,
+          "wall_total_ms": 769.056421,
+          "thread_cpu_mean_ms": 37.30778005,
+          "thread_cpu_p50_ms": 2.91243,
+          "thread_cpu_total_ms": 746.155601,
+          "unit": "ms"
+        },
+        "gr_v1_stage_execute": {
+          "count": 60,
+          "wall_mean_ms": 17.271511266666664,
+          "wall_p50_ms": 6.037772,
+          "wall_p90_ms": 6.704747,
+          "wall_p99_ms": 300.9682510799976,
+          "wall_total_ms": 1036.290676,
+          "thread_cpu_mean_ms": 16.89037916666667,
+          "thread_cpu_p50_ms": 6.0394885,
+          "thread_cpu_total_ms": 1013.42275,
+          "unit": "ms"
+        },
+        "execute_model": {
+          "count": 60,
+          "wall_mean_ms": 35.36089126666666,
+          "wall_p50_ms": 6.0894685,
+          "wall_p90_ms": 6.765295000000001,
+          "wall_p99_ms": 862.4083307999988,
+          "wall_total_ms": 2121.653476,
+          "thread_cpu_mean_ms": 33.747053083333334,
+          "thread_cpu_p50_ms": 6.0895655,
+          "thread_cpu_total_ms": 2024.823185,
+          "unit": "ms"
+        },
+        "engine_submit_execute_model": {
+          "count": 60,
+          "wall_mean_ms": 35.429903366666665,
+          "wall_p50_ms": 6.153169,
+          "wall_p90_ms": 6.8369546,
+          "wall_p99_ms": 862.511517689999,
+          "wall_total_ms": 2125.794202,
+          "thread_cpu_mean_ms": 33.81594116666666,
+          "thread_cpu_p50_ms": 6.1532275,
+          "thread_cpu_total_ms": 2028.95647,
+          "unit": "ms"
+        },
+        "gr_v1_stage_sample": {
+          "count": 60,
+          "wall_mean_ms": 354.0967496,
+          "wall_p50_ms": 4.4787275,
+          "wall_p90_ms": 4.9642802,
+          "wall_p99_ms": 8230.30518081997,
+          "wall_total_ms": 21245.804976,
+          "thread_cpu_mean_ms": 302.4312224666666,
+          "thread_cpu_p50_ms": 4.479055000000001,
+          "thread_cpu_total_ms": 18145.873348,
+          "unit": "ms"
+        },
+        "sample_tokens": {
+          "count": 60,
+          "wall_mean_ms": 354.12022685000005,
+          "wall_p50_ms": 4.4975985000000005,
+          "wall_p90_ms": 4.9874061,
+          "wall_p99_ms": 8230.37641158997,
+          "wall_total_ms": 21247.213611,
+          "thread_cpu_mean_ms": 302.4536552833334,
+          "thread_cpu_p50_ms": 4.49767,
+          "thread_cpu_total_ms": 18147.219317,
+          "unit": "ms"
+        },
+        "engine_submit_sample_tokens": {
+          "count": 60,
+          "wall_mean_ms": 354.16710925,
+          "wall_p50_ms": 4.540032,
+          "wall_p90_ms": 5.0296672000000004,
+          "wall_p99_ms": 8230.52239045997,
+          "wall_total_ms": 21250.026555,
+          "thread_cpu_mean_ms": 302.50055285,
+          "thread_cpu_p50_ms": 4.540163,
+          "thread_cpu_total_ms": 18150.033171,
+          "unit": "ms"
+        },
+        "engine_async_step": {
+          "count": 80,
+          "wall_mean_ms": 388.8292399375,
+          "wall_p50_ms": 44.0343175,
+          "wall_p90_ms": 701.3274136,
+          "wall_p99_ms": 7037.6427588999495,
+          "wall_total_ms": 31106.339195,
+          "thread_cpu_mean_ms": 348.860669,
+          "thread_cpu_p50_ms": 44.034419,
+          "thread_cpu_total_ms": 27908.85352,
+          "unit": "ms"
+        },
+        "gr_v2_consume_native_state": {
+          "count": 60,
+          "wall_mean_ms": 0.055269033333333335,
+          "wall_p50_ms": 0.0486525,
+          "wall_p90_ms": 0.059859800000000005,
+          "wall_p99_ms": 0.13749888999999996,
+          "wall_total_ms": 3.316142,
+          "thread_cpu_mean_ms": 0.05512446666666667,
+          "thread_cpu_p50_ms": 0.0484435,
+          "thread_cpu_total_ms": 3.307468,
+          "unit": "ms"
+        },
+        "gr_v1_async_output_get_output": {
+          "count": 60,
+          "wall_mean_ms": 126.97541505,
+          "wall_p50_ms": 32.5877695,
+          "wall_p90_ms": 689.1759955,
+          "wall_p99_ms": 689.43191971,
+          "wall_total_ms": 7618.524903,
+          "thread_cpu_mean_ms": 126.96504893333334,
+          "thread_cpu_p50_ms": 32.588113500000006,
+          "thread_cpu_total_ms": 7617.902936,
+          "unit": "ms"
+        },
+        "scheduler_update": {
+          "count": 60,
+          "wall_mean_ms": 0.2328216833333333,
+          "wall_p50_ms": 0.14562049999999999,
+          "wall_p90_ms": 0.4064185,
+          "wall_p99_ms": 0.5370255299999991,
+          "wall_total_ms": 13.969301,
+          "thread_cpu_mean_ms": 0.23293361666666668,
+          "thread_cpu_p50_ms": 0.14569300000000002,
+          "thread_cpu_total_ms": 13.976017,
+          "unit": "ms"
+        },
+        "gr_v1_final_output_enqueue": {
+          "count": 40,
+          "wall_mean_ms": 57.873538825000004,
+          "wall_p50_ms": 0.8307365,
+          "wall_p90_ms": 1.7035724,
+          "wall_p99_ms": 1393.2558576699987,
+          "wall_total_ms": 2314.941553,
+          "thread_cpu_mean_ms": 53.052566325,
+          "thread_cpu_p50_ms": 0.831005,
+          "thread_cpu_total_ms": 2122.102653,
+          "unit": "ms"
+        },
+        "gr_v1_final_output_wait_control": {
+          "count": 20,
+          "wall_mean_ms": 41.2350353,
+          "wall_p50_ms": 43.4030415,
+          "wall_p90_ms": 43.416386,
+          "wall_p99_ms": 43.555170770000004,
+          "wall_total_ms": 824.700706,
+          "thread_cpu_mean_ms": 41.233316,
+          "thread_cpu_p50_ms": 43.4007445,
+          "thread_cpu_total_ms": 824.66632,
+          "unit": "ms"
+        },
+        "gr_v1_final_output_consume": {
+          "count": 20,
+          "wall_mean_ms": 0.08035015,
+          "wall_p50_ms": 0.074144,
+          "wall_p90_ms": 0.0829231,
+          "wall_p99_ms": 0.1544649099999999,
+          "wall_total_ms": 1.607003,
+          "thread_cpu_mean_ms": 0.0806225,
+          "thread_cpu_p50_ms": 0.074368,
+          "thread_cpu_total_ms": 1.61245,
+          "unit": "ms"
+        }
+      },
+      "execute_model": {
+        "count": 60,
+        "children_wall_total_ms": 24.949939,
+        "residual_wall_total_ms": 2096.703537,
+        "residual_wall_mean_ms": 34.945058949999996,
+        "coverage_percent": 1.1759667298280334,
+        "children": [
+          "prepare_inputs",
+          "prepare_attn_buffers",
+          "prepare_attn_metadata",
+          "model_state_prepare_inputs",
+          "run_fullgraph"
+        ]
+      },
+      "sample_tokens": {
+        "count": 60,
+        "children_wall_total_ms": 0,
+        "residual_wall_total_ms": 21247.213611,
+        "residual_wall_mean_ms": 354.12022685,
+        "coverage_percent": 0.0,
+        "children": []
+      },
+      "runtime_topology": {
+        "tensor_parallel_size": 1,
+        "executor": "UniProcExecutor",
+        "async_scheduling": true,
+        "readiness_wait_thread": "EngineCore main thread",
+        "reference_difference": "TP=1 has no WorkerAsyncOutputCopy CPU thread; AsyncOutputFuture.result materializes output on EngineCore."
+      },
+      "caveats": [
+        "Wall values are CPU-side wrapper elapsed time and may include GPU synchronization waits.",
+        "run_fullgraph measures the CPU launch/replay wrapper, not isolated GPU kernel execution.",
+        "Warmup requests are included; dummy/profile execute_model calls are excluded.",
+        "Function metrics aggregate warmup, cold miss, cache hit, prefill, and decode calls; path counters identify dispatch but stage means are not cache-state-specific.",
+        "Child totals are sequential call totals; residual is parent total minus listed child totals."
+      ],
+      "measurement_source": {
+        "kind": "independent-worker-diagnostic",
+        "model_runner": "v2",
+        "formal_run_id": "daily-offline-2026-12-21-bde5b1b5-bw256-in5120-b4-c1-runtime-036-dec21-r1-145113-3340294-mr-v2",
+        "git_sha": "bde5b1b5e43f68a72446551dab2730cad522167c",
+        "num_prompts": 20,
+        "started_at": "2026-12-21T10:41:09.683478+00:00",
+        "finished_at": "2026-12-21T10:44:38.221603+00:00",
+        "scope": "process aggregates; may include initialization and warmup",
+        "affects_formal_metrics": false
+      }
+    },
+    "diagnostic": {
+      "trend_eligible": false,
+      "num_prompts": 80,
+      "method": "post-canonical Beam Search CUDA event pairs bracketing the Prefill and Decode stages on the engine compute stream",
+      "latency_ms": {
+        "e2el": {
+          "mean": 809.30408855,
+          "std": 0.14500334743255527,
+          "p50": 809.335973,
+          "p90": 809.5079316,
+          "p95": 809.5239326,
+          "p99": 809.53094892,
+          "unit": "ms"
+        },
+        "e2el_hit": {
+          "mean": 118.66963145,
+          "std": 0.3036896177623574,
+          "p50": 118.5532675,
+          "p90": 119.34147669999999,
+          "p95": 119.356655,
+          "p99": 119.43364299999999,
+          "unit": "ms"
+        },
+        "prefill_miss": {
+          "mean": 707.4094451904297,
+          "std": 0.04602578241694264,
+          "p50": 707.3990173339844,
+          "p90": 707.4658142089844,
+          "p95": 707.482534790039,
+          "p99": 707.5120831298827,
+          "unit": "ms"
+        },
+        "prefill_hit": {
+          "mean": 15.123580837249756,
+          "std": 0.11383635588464286,
+          "p50": 15.077888011932373,
+          "p90": 15.349161529541016,
+          "p95": 15.409612846374513,
+          "p99": 15.416617240905762,
+          "unit": "ms"
+        },
+        "prefill": {
+          "mean": 361.2665130138397,
+          "std": 346.14294306594155,
+          "p50": 361.3696150779724,
+          "p90": 707.4392944335938,
+          "p95": 707.4649932861328,
+          "p99": 707.5043072509766,
+          "unit": "ms"
+        },
+        "decode": {
+          "mean": 88.47497520446777,
+          "std": 0.012905659378231304,
+          "p50": 88.47383880615234,
+          "p90": 88.49008483886718,
+          "p95": 88.49385147094726,
+          "p99": 88.50414443969726,
+          "unit": "ms"
+        },
+        "decode_miss": {
+          "mean": 88.48082008361817,
+          "std": 0.011691146237140345,
+          "p50": 88.47923278808594,
+          "p90": 88.49429473876954,
+          "p95": 88.5024269104004,
+          "p99": 88.50475784301759,
+          "unit": "ms"
+        },
+        "decode_hit": {
+          "mean": 88.46913032531738,
+          "std": 0.011318302128425281,
+          "p50": 88.47062301635742,
+          "p90": 88.48097152709961,
+          "p95": 88.48317680358888,
+          "p99": 88.48862144470215,
+          "unit": "ms"
+        },
+        "prefill_gpu_compute_miss": {
+          "mean": 705.0692108333111,
+          "std": 0.035566903345351224,
+          "p50": 705.0782752037048,
+          "p90": 705.1000607401132,
+          "p95": 705.1049038797617,
+          "p99": 705.140111399293,
+          "unit": "ms"
+        },
+        "prefill_gpu_compute_hit": {
+          "mean": 12.744641728699207,
+          "std": 0.0043937691363195985,
+          "p50": 12.743679895997047,
+          "p90": 12.749824191629887,
+          "p95": 12.750182810425759,
+          "p99": 12.75563035070896,
+          "unit": "ms"
+        },
+        "prefill_gpu_compute": {
+          "mean": 358.90692628100516,
+          "std": 346.1622854798404,
+          "p50": 358.8736002519727,
+          "p90": 705.0936031833292,
+          "p95": 705.0999203592539,
+          "p99": 705.1308462625742,
+          "unit": "ms"
+        },
+        "decode_gpu_compute_miss": {
+          "mean": 85.90004009902478,
+          "std": 0.010586306208515873,
+          "p50": 85.89779153466225,
+          "p90": 85.91585198640824,
+          "p95": 85.91774836480617,
+          "p99": 85.91852710902691,
+          "unit": "ms"
+        },
+        "decode_gpu_compute_hit": {
+          "mean": 85.88641431629658,
+          "std": 0.009023201606898516,
+          "p50": 85.88748639822006,
+          "p90": 85.89493903517723,
+          "p95": 85.9021761149168,
+          "p99": 85.90358180463315,
+          "unit": "ms"
+        },
+        "decode_gpu_compute": {
+          "mean": 85.89322720766067,
+          "std": 0.01196492841301587,
+          "p50": 85.89260959625244,
+          "p90": 85.90787349939346,
+          "p95": 85.91574947834015,
+          "p99": 85.91832217633724,
+          "unit": "ms"
+        },
+        "prefill_device_idle_miss": {
+          "mean": 2.3402343571186064,
+          "std": 0.03383710816225237,
+          "p50": 2.3311350271105766,
+          "p90": 2.3984866231679915,
+          "p95": 2.419998463988304,
+          "p99": 2.424683522582054,
+          "unit": "ms"
+        },
+        "prefill_device_idle_hit": {
+          "mean": 2.3789391085505485,
+          "std": 0.11045588928320221,
+          "p50": 2.335744008421898,
+          "p90": 2.5993373379111295,
+          "p95": 2.6594300359487533,
+          "p99": 2.6609868901968,
+          "unit": "ms"
+        },
+        "prefill_device_idle": {
+          "mean": 2.3595867328345776,
+          "std": 0.08394784767291892,
+          "p50": 2.332784280180931,
+          "p90": 2.420306691527367,
+          "p95": 2.596004544943571,
+          "p99": 2.6605771917104724,
+          "unit": "ms"
+        },
+        "decode_device_idle_miss": {
+          "mean": 2.5807799845933914,
+          "std": 0.005419143325358159,
+          "p50": 2.5804788172245026,
+          "p90": 2.586831271648407,
+          "p95": 2.588827031850815,
+          "p99": 2.591162041425705,
+          "unit": "ms"
+        },
+        "decode_device_idle_hit": {
+          "mean": 2.5827160090208054,
+          "std": 0.004916005601324864,
+          "p50": 2.5841119289398193,
+          "p90": 2.588670253753662,
+          "p95": 2.5886729419231416,
+          "p99": 2.588673032522202,
+          "unit": "ms"
+        },
+        "decode_device_idle": {
+          "mean": 2.581747996807098,
+          "std": 0.005263474173243517,
+          "p50": 2.5815055072307587,
+          "p90": 2.588670253753662,
+          "p95": 2.5886730730533603,
+          "p99": 2.5905475652217866,
+          "unit": "ms"
+        },
+        "prefill_output_consumed_miss": {
+          "mean": 711.3267987,
+          "std": 0.057493848664963945,
+          "p50": 711.3167945,
+          "p90": 711.3849893,
+          "p95": 711.3950823,
+          "p99": 711.47020526,
+          "unit": "ms"
+        },
+        "prefill_output_consumed_hit": {
+          "mean": 22.8786199,
+          "std": 0.3049383279830368,
+          "p50": 22.769089,
+          "p90": 23.523405099999998,
+          "p95": 23.59542175,
+          "p99": 23.634785949999998,
+          "unit": "ms"
+        },
+        "prefill_output_consumed": {
+          "mean": 367.1027093,
+          "std": 344.2241593347603,
+          "p50": 367.450476,
+          "p90": 711.3820629,
+          "p95": 711.38470315,
+          "p99": 711.4504360599999,
+          "unit": "ms"
+        },
+        "prefill_dispatch_miss": {
+          "mean": 3.7989443,
+          "std": 0.023009909441586245,
+          "p50": 3.7899089999999998,
+          "p90": 3.8225696000000005,
+          "p95": 3.8462698,
+          "p99": 3.85923236,
+          "unit": "ms"
+        },
+        "prefill_dispatch_hit": {
+          "mean": 5.57696365,
+          "std": 0.09611836420230789,
+          "p50": 5.5396225,
+          "p90": 5.7096729,
+          "p95": 5.799171899999999,
+          "p99": 5.862022380000001,
+          "unit": "ms"
+        },
+        "prefill_dispatch": {
+          "mean": 4.687953975,
+          "std": 0.8917523760429934,
+          "p50": 4.6850885,
+          "p90": 5.5633198,
+          "p95": 5.704930449999999,
+          "p99": 5.845482779999999,
+          "unit": "ms"
+        },
+        "prefill_cpu_lead_miss": {
+          "mean": 700.89661015,
+          "std": 0.045785816962530285,
+          "p50": 700.905919,
+          "p90": 700.9348168999999,
+          "p95": 700.94285545,
+          "p99": 700.9784606899999,
+          "unit": "ms"
+        },
+        "prefill_cpu_lead_hit": {
+          "mean": 8.405240000000001,
+          "std": 0.05295610298728556,
+          "p50": 8.420924,
+          "p90": 8.4384487,
+          "p95": 8.445056050000002,
+          "p99": 8.456198409999999,
+          "unit": "ms"
+        },
+        "prefill_cpu_lead": {
+          "mean": 354.650925075,
+          "std": 346.2456886134483,
+          "p50": 354.6197955,
+          "p90": 700.9235656999999,
+          "p95": 700.93450045,
+          "p99": 700.96909089,
+          "unit": "ms"
+        },
+        "host_overhead_miss": {
+          "mean": 13.413823275952144,
+          "std": 0.13069889524848824,
+          "p50": 13.422577979003904,
+          "p90": 13.573443728222673,
+          "p95": 13.594010885473601,
+          "p99": 13.641411984907197,
+          "unit": "ms"
+        },
+        "host_overhead_hit": {
+          "mean": 15.076920287432861,
+          "std": 0.187575913565545,
+          "p50": 14.999205133514408,
+          "p90": 15.465673209179688,
+          "p95": 15.522349612420648,
+          "p99": 15.555665131712642,
+          "unit": "ms"
+        },
+        "host_overhead": {
+          "mean": 14.245371781692501,
+          "std": 0.8471165089192786,
+          "p50": 14.295942477050765,
+          "p90": 15.048157824652098,
+          "p95": 15.462646287359622,
+          "p99": 15.546897889793694,
+          "unit": "ms"
+        }
+      },
+      "phase_definition": {
+        "version": "vllm-gr-model-runner-v2-gpu-compute-v1",
+        "e2e": "instrumented direct GRLLM.beam_search call start through return",
+        "prefill": "CUDA event interval on the engine compute stream: entry to the PREFILL GPUBeamStageRunner.execute through output-producing PREFILL sample completion; excludes frontend dispatch",
+        "decode": "CUDA event interval on the engine compute stream: entry to the first DECODE GPUBeamStageRunner.execute through the last Decode sample completion; excludes Prefill by stream ordering and includes device idle inside Decode",
+        "prefill_gpu_compute": "sum of CUDA event intervals from Prefill model forward or graph replay through Prefill stage execute return, plus the output-producing sample/beam initialization window; excludes dispatch and the execute-to-sample gap, and is an upper bound on Prefill GPU busy time because the host tail after the last enqueue falls inside it",
+        "decode_gpu_compute": "sum of per-stage CUDA event intervals covering Decode graph replay and sample/beam advance, or the eager Decode forward when the beam graph is disabled; excludes CPU prepare, inter-stage queue gaps, and the per-dispatch model.compute_logits that runs outside the replayed graph and therefore lands in Decode device idle",
+        "device_idle": "device stage span minus the measured GPU compute clusters; a residual rather than an independent measurement, holding CPU launch bubbles, queue waits, and any GPU work outside those windows",
+        "prefill_dispatch": "host wall from the post-synchronize submit anchor through entry to the PREFILL GPUBeamStageRunner.execute; a subset of host_overhead, so it must not be added to prefill_gpu_compute, decode_gpu_compute, and host_overhead",
+        "prefill_cpu_lead": "host look-ahead depth: how far the CPU had advanced into first-Decode preparation before the GPU finished Prefill",
+        "host_overhead": "e2e minus both device intervals: frontend dispatch, EngineCore queueing, and terminal collection; the asynchronous-scheduling signal, and the one host term Prefill dispatch is already inside",
+        "prefill_output_consumed": "diagnostic only: submit boundary through completion of the output-producing PREFILL AsyncGPUBeamOutput; includes async lookahead queue delay",
+        "average": "arithmetic mean over post-canonical diagnostic observations",
+        "decode_cache_semantics": "common phase; miss/hit are repeated observations, not additive components",
+        "device_state_semantics": "Prefill and Decode are CUDA device-timeline intervals on a single FIFO compute stream; they are additive and sum with host_overhead back to e2e"
+      }
+    },
+    "samples": {
+      "e2el_ms": [
+        808.948128,
+        808.948128,
+        808.948128,
+        808.948128,
+        808.803231,
+        808.803231,
+        808.803231,
+        808.803231,
+        808.897505,
+        808.897505,
+        808.897505,
+        808.897505,
+        808.919164,
+        808.919164,
+        808.919164,
+        808.919164,
+        808.981024,
+        808.981024,
+        808.981024,
+        808.981024,
+        809.215633,
+        809.215633,
+        809.215633,
+        809.215633,
+        809.272587,
+        809.272587,
+        809.272587,
+        809.272587,
+        808.930244,
+        808.930244,
+        808.930244,
+        808.930244,
+        808.858865,
+        808.858865,
+        808.858865,
+        808.858865,
+        808.736691,
+        808.736691,
+        808.736691,
+        808.736691,
+        814.205144,
+        814.205144,
+        814.205144,
+        814.205144,
+        814.064423,
+        814.064423,
+        814.064423,
+        814.064423,
+        814.044651,
+        814.044651,
+        814.044651,
+        814.044651,
+        813.907307,
+        813.907307,
+        813.907307,
+        813.907307,
+        814.009065,
+        814.009065,
+        814.009065,
+        814.009065,
+        814.035224,
+        814.035224,
+        814.035224,
+        814.035224,
+        814.187387,
+        814.187387,
+        814.187387,
+        814.187387,
+        814.584892,
+        814.584892,
+        814.584892,
+        814.584892,
+        814.139628,
+        814.139628,
+        814.139628,
+        814.139628,
+        814.044246,
+        814.044246,
+        814.044246,
+        814.044246,
+        814.127243,
+        814.127243,
+        814.127243,
+        814.127243,
+        814.314671,
+        814.314671,
+        814.314671,
+        814.314671,
+        816.749817,
+        816.749817,
+        816.749817,
+        816.749817,
+        814.530088,
+        814.530088,
+        814.530088,
+        814.530088,
+        814.108668,
+        814.108668,
+        814.108668,
+        814.108668
+      ],
+      "e2el_hit_ms": [
+        118.315343,
+        118.315343,
+        118.315343,
+        118.315343,
+        118.267501,
+        118.267501,
+        118.267501,
+        118.267501,
+        118.496905,
+        118.496905,
+        118.496905,
+        118.496905,
+        118.639752,
+        118.639752,
+        118.639752,
+        118.639752,
+        118.758034,
+        118.758034,
+        118.758034,
+        118.758034,
+        119.471119,
+        119.471119,
+        119.471119,
+        119.471119,
+        118.643096,
+        118.643096,
+        118.643096,
+        118.643096,
+        118.436525,
+        118.436525,
+        118.436525,
+        118.436525,
+        118.347631,
+        118.347631,
+        118.347631,
+        118.347631,
+        118.426164,
+        118.426164,
+        118.426164,
+        118.426164,
+        118.284597,
+        118.284597,
+        118.284597,
+        118.284597,
+        118.271798,
+        118.271798,
+        118.271798,
+        118.271798,
+        118.30577,
+        118.30577,
+        118.30577,
+        118.30577,
+        118.260294,
+        118.260294,
+        118.260294,
+        118.260294,
+        118.369685,
+        118.369685,
+        118.369685,
+        118.369685,
+        118.275062,
+        118.275062,
+        118.275062,
+        118.275062,
+        119.025053,
+        119.025053,
+        119.025053,
+        119.025053,
+        118.711721,
+        118.711721,
+        118.711721,
+        118.711721,
+        118.404471,
+        118.404471,
+        118.404471,
+        118.404471,
+        118.287034,
+        118.287034,
+        118.287034,
+        118.287034,
+        118.388143,
+        118.388143,
+        118.388143,
+        118.388143,
+        119.638561,
+        119.638561,
+        119.638561,
+        119.638561,
+        118.690706,
+        118.690706,
+        118.690706,
+        118.690706,
+        118.338359,
+        118.338359,
+        118.338359,
+        118.338359,
+        118.250226,
+        118.250226,
+        118.250226,
+        118.250226
+      ],
+      "input_tokens": [
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119,
+        5119
+      ],
+      "output_tokens": [
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280,
+        1280
+      ]
+    }
+  },
+  "artifacts": [
+    {
+      "name": "raw result",
+      "path": "raw-result.json",
+      "sha256": "c0a475a1576d93958cb3446d31762d588e637e629fb9d090ca3d60a6eeeafdd3",
+      "bytes": 30987,
+      "retention": "runner"
+    },
+    {
+      "name": "benchmark log",
+      "path": "benchmark.log",
+      "sha256": "53d9531dbcfb04fa591710acdb31db8a66d80a4c1bcf3ab064b08bfb7c956d9e",
+      "bytes": 39225,
+      "retention": "runner"
+    }
+  ]
+}
