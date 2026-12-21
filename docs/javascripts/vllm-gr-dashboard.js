@@ -108,12 +108,16 @@
     return typeof version === "string" ? version.trim() : "";
   }
 
-  function isVllm034(run) {
-    return run.environment?.hardware === "L20" && /^0\.34(?:[.+-]|$)/.test(vllmRuntimeVersion(run));
+  function dashboardRelease(run) {
+    const match = /^0\.(\d+)(?:[.+-]|$)/.exec(vllmRuntimeVersion(run));
+    return run.environment?.hardware === "L20" && match && Number(match[1]) >= 34
+      ? `0.${match[1]}` : "historical";
   }
 
   function trendSeriesLabel(run) {
-    return `${isVllm034(run) ? "vLLM 0.34" : "Historical"} · ${pipelineLabel(run)}`;
+    const release = dashboardRelease(run);
+    const label = release === "historical" ? "Historical" : `vLLM ${release}`;
+    return `${label} · ${pipelineLabel(run)}`;
   }
 
   function modelRunner(run) {
@@ -292,20 +296,20 @@
       grid.push(`<line x1="${left}" y1="${yy}" x2="${width - right}" y2="${yy}" class="vgr-grid-line"/>`);
       grid.push(`<text x="${left - 12}" y="${yy + 4}" text-anchor="end" class="vgr-axis-label">${escapeHtml(fmt(value))}</text>`);
     }
-    const hasLegacyPipeline = points.some(({ run }) => !isVllm034(run) && pipelineVersion(run) === LEGACY_PIPELINE);
+    const hasLegacyPipeline = points.some(({ run }) => dashboardRelease(run) === "historical" && pipelineVersion(run) === LEGACY_PIPELINE);
     function seriesStyle(run) {
-      if (isVllm034(run)) return " is-vllm-034";
+      const release = dashboardRelease(run);
+      if (release !== "historical") return release === "0.34" ? " is-vllm-034" : " is-current-release";
       return hasLegacyPipeline && pipelineVersion(run) !== LEGACY_PIPELINE ? " is-historical-persistent" : "";
     }
-    // vllm-gr history first, vLLM 0.34 last.
     function seriesOrder(run) {
-      return isVllm034(run) ? 2 : 0;
+      return Number(dashboardRelease(run).split(".")[1]) || 0;
     }
 
     const grouped = new Map();
     const legendSeries = new Map();
     for (const point of points) {
-      const versions = JSON.stringify([isVllm034(point.run), pipelineKey(point.run)]);
+      const versions = JSON.stringify([dashboardRelease(point.run), pipelineKey(point.run)]);
       const key = JSON.stringify([versions, scenarioKey(point.run)]);
       if (!grouped.has(key)) grouped.set(key, []);
       grouped.get(key).push(point);
@@ -326,7 +330,7 @@
     const marks = series.map((seriesPoints) => seriesPoints.map((point) => {
       const xx = x(point.run.run.date);
       const yy = y(point.value);
-      const release = isVllm034(point.run);
+      const release = dashboardRelease(point.run) !== "historical";
       const version = vllmRuntimeVersion(point.run);
       const versionLabel = version ? `vLLM ${version}` : "Version unrecorded";
       const title = [point.run.run.date, point.run.scenario.name, versionLabel,
@@ -1001,8 +1005,8 @@
         const key = scenarioKey(run);
         available.set(key, Math.max(available.get(key) ?? 1, batchSize(run)));
       }
-      const historical = new Set(runs.filter((run) => !isVllm034(run)).map(scenarioKey));
-      const vllm034 = new Set(runs.filter(isVllm034).map(scenarioKey));
+      const historical = new Set(runs.filter((run) => dashboardRelease(run) === "historical").map(scenarioKey));
+      const versioned = new Set(runs.filter((run) => dashboardRelease(run) !== "historical").map(scenarioKey));
       const scenarios = (data.scenarios || []).filter((scenario) => available.has(scenario.key));
       window.setDashboardScenarioOptions(scenarioSelect, scenarios, (scenario) => available.get(scenario.key));
       if (previousScenario === "all" || available.has(previousScenario)) {
@@ -1010,7 +1014,7 @@
         return;
       }
       const standardScenarios = scenarios.filter((scenario) => !scenario.customer);
-      const shared = standardScenarios.filter(({ key }) => historical.has(key) && vllm034.has(key));
+      const shared = standardScenarios.filter(({ key }) => historical.has(key) && versioned.has(key));
       scenarioSelect.value = (shared.at(-1) || standardScenarios.at(-1) || scenarios.at(-1))?.key || "all";
     }
 

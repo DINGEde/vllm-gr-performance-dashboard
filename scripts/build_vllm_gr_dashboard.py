@@ -462,10 +462,9 @@ def vllm_runtime_version(summary: dict[str, Any]) -> str:
 
 
 def dashboard_release(summary: dict[str, Any]) -> str:
-    if summary["environment"]["hardware"] == "L20" and re.match(
-        r"^0\.34(?:[.+-]|$)", vllm_runtime_version(summary)
-    ):
-        return "0.34"
+    match = re.match(r"^0\.(\d+)(?:[.+-]|$)", vllm_runtime_version(summary))
+    if summary["environment"]["hardware"] == "L20" and match and int(match[1]) >= 34:
+        return f"0.{match[1]}"
     return "historical"
 
 
@@ -585,7 +584,7 @@ def build_payload(runs: list[dict[str, Any]]) -> dict[str, Any]:
     diagnostic_metrics = [metric for metric in DIAGNOSTIC_METRICS if metric["key"] in active_diagnostic]
     release_summaries: dict[str, list[dict[str, Any]]] = {"0.34": [], "historical": []}
     for summary in vllm_summaries:
-        release_summaries[dashboard_release(summary)].append(summary)
+        release_summaries.setdefault(dashboard_release(summary), []).append(summary)
     diagnostic_metrics_by_release = {}
     for release, members in release_summaries.items():
         keys = active_diagnostic_metric_keys(members)
@@ -663,7 +662,7 @@ def dashboard_markdown(has_runs: bool) -> str:
             '    <div id="vgr-miss-hit-breakdown" aria-live="polite"></div>',
             "  </section>",
             '  <section class="vgr-section">',
-            '    <div class="vgr-section-head"><div><p class="vgr-kicker">Established metrics</p><h2 id="vgr-core-trends-title">Core performance history</h2></div><p>Purple diamonds and dashed lines identify vLLM 0.34. Dotted segments mark a measurement-version change.</p></div>',
+            '    <div class="vgr-section-head"><div><p class="vgr-kicker">Established metrics</p><h2 id="vgr-core-trends-title">Core performance history</h2></div><p>Runtime releases have separate trend lines. Purple diamonds identify vLLM 0.34 and orange diamonds identify newer releases. Dotted segments mark a measurement-version change.</p></div>',
             '    <div class="vgr-trend-grid" id="vgr-core-trend-grid" aria-live="polite"></div>',
             "  </section>",
             '  <section class="vgr-section">',
