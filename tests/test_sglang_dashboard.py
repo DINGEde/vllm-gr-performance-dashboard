@@ -11,15 +11,15 @@ WORKTREE = Path(__file__).resolve().parents[1]
 SCRIPT = WORKTREE / "scripts" / "build_vllm_gr_dashboard.py"
 COMPARE_SCRIPT = WORKTREE / "scripts" / "build_sglang_vs_vllm_gr.py"
 SGLANG_RUN = (
-    WORKTREE / "runs" / "sglang" / "L20" / "2026-12-17"
-    / "daily-sglang-graph-2026-12-17-47a7e2e0-bw128-in1024-c1" / "sglang-summary.json"
+    WORKTREE / "runs" / "sglang" / "L20" / "2026-12-21"
+    / "daily-sglang-graph-2026-12-21-867aedc9-bw128-in1024-c1" / "sglang-summary.json"
 )
 VLLM_RUN = (
     WORKTREE / "runs" / "vllm-gr" / "L20" / "2026-12-16"
     / "daily-offline-2026-12-16-2a5c7533-bw128-in1024-c1-mr-v2" / "vllm-gr-summary.json"
 )
 VLLM_GR_UNCONSTRAINED = (
-    WORKTREE / "runs" / "vllm-gr-unconstrained" / "L20" / "2026-12-17"
+    WORKTREE / "runs" / "vllm-gr-unconstrained" / "L20" / "2026-12-21"
     / "vllm-gr-unconstrained-e2e.json"
 )
 
@@ -109,8 +109,8 @@ def test_compare_builder_pairs_shared_scenarios(tmp_path) -> None:
     vllm_gr = builder.discover_vllm_gr(tmp_path / "runs")
     payload = builder.build_payload(sglang, vllm_gr)
     assert payload["schema_version"] == "sglang-vs-vllmgr.comparison.v1"
-    assert payload["dates"] == ["2026-12-17"]
-    day = payload["days"]["2026-12-17"]
+    assert payload["dates"] == ["2026-12-21"]
+    day = payload["days"]["2026-12-21"]
     entry = [item for item in day["scenarios"] if item["key"] == "bw128-in1024"][0]
     assert entry["miss"]["mean"]["sglang"] > 0 and entry["miss"]["mean"]["vllm_gr"] > 0
     assert entry["hit"]["mean"]["delta_pct"] < 0
