@@ -44,6 +44,21 @@ def load_sglang() -> dict:
     return json.loads(SGLANG_RUN.read_text(encoding="utf-8"))
 
 
+STAGE_METRICS = ("prefill_miss", "prefill_hit", "prefill", "decode")
+
+
+def _stage_distribution(value: float) -> dict:
+    return {
+        "mean": value,
+        "std": 0.1,
+        "p50": value,
+        "p90": value,
+        "p95": value,
+        "p99": value,
+        "unit": "ms",
+    }
+
+
 @pytest.mark.cpu_test
 def test_sglang_summary_is_valid() -> None:
     builder = load_builder()
@@ -116,9 +131,66 @@ def test_compare_builder_pairs_shared_scenarios(tmp_path) -> None:
     assert entry["hit"]["mean"]["delta_pct"] < 0
     assert set(entry["miss"]) == {"mean", "p50", "p90", "p95", "p99"}
     assert (entry["beam"], entry["batch"], entry["input"]) == (128, 1, 1024)
+    assert day["engines"]["sglang"]["revision"] == "cc4d0b5b7294ecf75e40be1c77fa6b7d284bb84b"
+    assert day["engines"]["vllm_gr"]["revision"] == "cc4d0b5b7294ecf75e40be1c77fa6b7d284bb84b"
     assert "summary" not in day
     markdown = builder.dashboard_markdown(True)
     assert "sglang-vs-statistic" in markdown
     assert "<h2>E2E miss</h2>" in markdown and "<h2>E2E hit</h2>" in markdown
     assert "sglang-vs-miss-scenarios-toggle" in markdown
     assert "sglang-vs-hit-scenarios-toggle" in markdown
+
+
+@pytest.mark.cpu_test
+def test_sglang_stage_latency_metrics_are_validated() -> None:
+    builder = load_builder()
+    summary = deepcopy(load_sglang())
+    for name in STAGE_METRICS:
+        summary["results"]["latency_ms"][name] = _stage_distribution(5.0)
+    builder.validate_sglang_summary(summary)
+
+    broken = deepcopy(summary)
+    broken["results"]["latency_ms"]["decode"]["p90"] = -1.0
+    with pytest.raises(ValueError, match="results.latency_ms.decode"):
+        builder.validate_sglang_summary(broken)
+
+
+@pytest.mark.cpu_test
+def test_compare_builder_includes_stage_metrics(tmp_path) -> None:
+    builder = load_compare_builder()
+    summary = deepcopy(load_sglang())
+    for name in STAGE_METRICS:
+        summary["results"]["latency_ms"][name] = _stage_distribution(5.0)
+    sglang_dir = tmp_path / "runs" / "sglang"
+    sglang_dir.mkdir(parents=True)
+    (sglang_dir / "sglang-summary.json").write_text(
+        json.dumps(summary), encoding="utf-8"
+    )
+
+    artifact = json.loads(VLLM_GR_UNCONSTRAINED.read_text(encoding="utf-8"))
+    for scenario in artifact["scenarios"]:
+        scenario.setdefault("metrics", {})["stage_ms"] = {
+            name: _stage_distribution(4.0) for name in STAGE_METRICS
+        }
+    vllm_dir = tmp_path / "runs" / "vllm-gr-unconstrained"
+    vllm_dir.mkdir(parents=True)
+    (vllm_dir / "vllm-gr-unconstrained-e2e.json").write_text(
+        json.dumps(artifact), encoding="utf-8"
+    )
+
+    sglang = builder.discover_sglang(tmp_path / "runs")
+    vllm_gr = builder.discover_vllm_gr(tmp_path / "runs")
+    payload = builder.build_payload(sglang, vllm_gr)
+    day = payload["days"]["2026-12-21"]
+    entry = [item for item in day["scenarios"] if item["key"] == "bw128-in1024"][0]
+    for name in STAGE_METRICS:
+        cell = entry[name]["mean"]
+        assert cell["sglang"] == pytest.approx(5.0)
+        assert cell["vllm_gr"] == pytest.approx(4.0)
+        assert cell["delta_pct"] == pytest.approx(-20.0)
+    markdown = builder.dashboard_markdown(True)
+    assert "<h2>Prefill miss</h2>" in markdown
+    assert "<h2>Avg Prefill</h2>" in markdown
+    assert "<h2>Decode total (token 1+)</h2>" in markdown
+    for name in STAGE_METRICS:
+        assert f"sglang-vs-{name}-scenarios-toggle" in markdown

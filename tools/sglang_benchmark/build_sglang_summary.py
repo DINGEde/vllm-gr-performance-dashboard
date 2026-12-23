@@ -26,6 +26,7 @@ SCHEMA_VERSION = "sglang.daily.v1"
 SUMMARY_NAME = "sglang-summary.json"
 SGLANG_PIPELINE = "sglang-unconstrained-beam-v1"
 SGLANG_GRAPH_PIPELINE = "sglang-unconstrained-beam-graph-v1"
+SGLANG_STAGE_METRICS = ("prefill_miss", "prefill_hit", "prefill", "decode")
 PHASE_VERSION = "sglang-unconstrained-e2e-v1"
 GRAPH_PHASE_VERSION = "sglang-unconstrained-e2e-graph-v1"
 SHANGHAI = timezone(timedelta(hours=8))
@@ -61,6 +62,9 @@ RUN_NOTES = [
     "seeded by an untimed plain request (cached_tokens 0 -> 1023 in the evidence).",
     "sglang completion is a single sequence of 3 SID tokens (num_codebooks), not "
     "vllm-gr's beam-aggregate output_tokens=640.",
+    "Stage latencies (prefill_miss/prefill_hit/prefill/decode) are post-canonical "
+    "CUDA-event intervals on the scheduler compute stream; they are diagnostic-only "
+    "and do not contaminate the canonical E2E samples.",
 ]
 
 GRAPH_ENV_NOTE = (
@@ -199,6 +203,15 @@ def build_summary(
         scenario_started = scenario_finished - timedelta(
             seconds=float(scenario["wall_seconds"])
         )
+        latency_ms = {
+            "e2el": percentile_block(scenario["e2e_ms"]["beam_miss"]),
+            "e2el_hit": percentile_block(scenario["e2e_ms"]["beam_hit"]),
+        }
+        stage_ms = scenario.get("stage_ms") or {}
+        for stage_metric in SGLANG_STAGE_METRICS:
+            distribution = stage_ms.get(stage_metric)
+            if isinstance(distribution, dict):
+                latency_ms[stage_metric] = percentile_block(distribution)
         summary = {
             "schema_version": SCHEMA_VERSION,
             "run": {
@@ -273,10 +286,7 @@ def build_summary(
                     "total_tokens_per_second": (input_total + output_total)
                     / duration_seconds,
                 },
-                "latency_ms": {
-                    "e2el": percentile_block(scenario["e2e_ms"]["beam_miss"]),
-                    "e2el_hit": percentile_block(scenario["e2e_ms"]["beam_hit"]),
-                },
+                "latency_ms": latency_ms,
                 "samples": {
                     "e2el_ms": list(samples["e2el_ms"]),
                     "e2el_hit_ms": list(samples["e2el_hit_ms"]),

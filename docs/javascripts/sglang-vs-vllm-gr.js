@@ -1,4 +1,5 @@
 (function () {
+  const METRICS = ["miss", "hit", "prefill_miss", "prefill_hit", "prefill", "decode"];
   // --------------------------------------------------- dashboard toggle ----
   // Three-button dashboard switch rendered on this page too, so the comparison
   // page is always reachable from the GPU / NPU dashboards' own switch.
@@ -155,7 +156,7 @@
       ? data.percentiles
       : ["mean", "p50", "p90", "p95", "p99"];
     const sections = {};
-    for (const metric of ["miss", "hit"]) {
+    for (const metric of METRICS) {
       sections[metric] = {
         summary: document.getElementById(`sglang-vs-${metric}-summary`),
         scenarios: document.getElementById(`sglang-vs-${metric}-scenarios`),
@@ -174,7 +175,7 @@
       .map((statistic) => `<option value="${escapeHtml(statistic)}">${escapeHtml(statistic.toUpperCase())}</option>`)
       .join("");
     statisticSelect.value = statistics[0];
-    for (const metric of ["miss", "hit"]) {
+    for (const metric of METRICS) {
       bindToggle(sections[metric].toggle, sections[metric].scenarios);
     }
 
@@ -195,7 +196,7 @@
       if (status) {
         status.innerHTML = `<p class="vgr-compare-meta">${escapeHtml(day.date)} · sglang ${escapeHtml(sglangVersion)} · vllm-gr ${escapeHtml(vllmVersion)}</p>`;
       }
-      for (const metric of ["miss", "hit"]) {
+      for (const metric of METRICS) {
         renderSummary(sections[metric].summary, scenarios, metric, statistic);
         renderScenarios(sections[metric].scenarios, scenarios, metric, statistics);
       }

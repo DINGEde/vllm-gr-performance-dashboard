@@ -26,6 +26,7 @@ PHASE_VERSION_PREFERENCE = (
 )
 ONLINE_LATENCY_METRICS = ("ttft", "tpot", "itl", "e2el")
 OFFLINE_LATENCY_METRICS = ("e2el", "e2el_hit")
+SGLANG_STAGE_LATENCY_METRICS = ("prefill_miss", "prefill_hit", "prefill", "decode")
 PERCENTILES = ("mean", "p50", "p90", "p95", "p99")
 # Scenarios the daily matrix no longer produces. Their historical summaries stay
 # on disk, but a single orphan point is not a trend, so stop rendering them.
@@ -419,6 +420,9 @@ def validate_sglang_summary(data: dict[str, Any]) -> None:
     latency = require_object(results, "latency_ms")
     for name in OFFLINE_LATENCY_METRICS:
         validate_latency_distribution(name, require_object(latency, name))
+    for name in SGLANG_STAGE_LATENCY_METRICS:
+        if name in latency:
+            validate_latency_distribution(name, require_object(latency, name))
     samples = require_object(results, "samples")
     for name in ("e2el_ms", "e2el_hit_ms", "input_tokens", "output_tokens"):
         values = samples.get(name)

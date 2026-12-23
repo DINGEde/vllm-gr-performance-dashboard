@@ -23,6 +23,9 @@ VLLM_GR_UNCONSTRAINED_NAME = "vllm-gr-unconstrained-e2e.json"
 VLLM_GR_UNCONSTRAINED_SCHEMA_VERSION = "vllm-gr.onerec.unconstrained.e2e.v1"
 OUTPUT_JSON_NAME = "sglang-vs-vllm-gr-data.json"
 OUTPUT_PAGE_NAME = "sglang-vs-vllm-gr.md"
+# Canonical E2E plus the CUDA-event prefill/decode stage latencies.
+COMPARISON_METRICS = ("miss", "hit", "prefill_miss", "prefill_hit", "prefill", "decode")
+STAGE_METRICS = ("prefill_miss", "prefill_hit", "prefill", "decode")
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -45,15 +48,21 @@ def discover_sglang(source: Path) -> dict[tuple[str, str], dict[str, Any]]:
         key = (data["run"]["date"], scenario["key"])
         latency = data["results"]["latency_ms"]
         runtime = data["environment"].get("runtime", {})
+        metrics = {
+            "miss": {p: float(latency["e2el"][p]) for p in PERCENTILES},
+            "hit": {p: float(latency["e2el_hit"][p]) for p in PERCENTILES},
+        }
+        for stage_metric in STAGE_METRICS:
+            distribution = latency.get(stage_metric)
+            if isinstance(distribution, dict):
+                metrics[stage_metric] = {p: float(distribution[p]) for p in PERCENTILES}
         entry = {
-            "metrics": {
-                "miss": {p: float(latency["e2el"][p]) for p in PERCENTILES},
-                "hit": {p: float(latency["e2el_hit"][p]) for p in PERCENTILES},
-            },
+            "metrics": metrics,
             "engine": {
                 "version": runtime.get("sglang_version"),
                 "torch": runtime.get("torch_version"),
                 "hardware": data["environment"].get("hardware"),
+                "revision": (data.get("model") or {}).get("revision"),
             },
             "sort": (
                 int(scenario.get("n") or 0),
@@ -83,15 +92,22 @@ def discover_vllm_gr(source: Path) -> dict[tuple[str, str], dict[str, Any]]:
             if "beam_miss" not in e2e or "beam_hit" not in e2e:
                 continue
             key = (run_date, scenario["key"])
+            metrics = {
+                "miss": {p: float(e2e["beam_miss"][p]) for p in PERCENTILES},
+                "hit": {p: float(e2e["beam_hit"][p]) for p in PERCENTILES},
+            }
+            stage = scenario.get("metrics", {}).get("stage_ms", {}) or {}
+            for stage_metric in STAGE_METRICS:
+                distribution = stage.get(stage_metric)
+                if isinstance(distribution, dict):
+                    metrics[stage_metric] = {p: float(distribution[p]) for p in PERCENTILES}
             entry = {
-                "metrics": {
-                    "miss": {p: float(e2e["beam_miss"][p]) for p in PERCENTILES},
-                    "hit": {p: float(e2e["beam_hit"][p]) for p in PERCENTILES},
-                },
+                "metrics": metrics,
                 "engine": {
                     "version": model.get("vllm_version"),
                     "torch": model.get("torch_version"),
                     "hardware": (model.get("cuda_device") or "").replace("NVIDIA ", "") or None,
+                    "revision": model.get("revision"),
                 },
                 "sort": (
                     int(scenario.get("beam_width") or 0),
@@ -129,15 +145,17 @@ def build_day(
             "input": input_tokens,
             "_sort": vg["sort"],
         }
-        for metric_label in ("miss", "hit"):
+        for metric_label in COMPARISON_METRICS:
+            s_metric = sg["metrics"].get(metric_label)
+            v_metric = vg["metrics"].get(metric_label)
             values = {}
             for percentile in PERCENTILES:
-                s = sg["metrics"][metric_label][percentile]
-                v = vg["metrics"][metric_label][percentile]
+                s = s_metric[percentile] if s_metric else None
+                v = v_metric[percentile] if v_metric else None
                 values[percentile] = {
                     "sglang": s,
                     "vllm_gr": v,
-                    "delta_pct": _delta_pct(s, v),
+                    "delta_pct": _delta_pct(s, v) if (s is not None and v is not None) else None,
                 }
             entry[metric_label] = values
         scenarios.append(entry)
@@ -190,7 +208,8 @@ def dashboard_markdown(has_data: bool) -> str:
         "Unconstrained beam-search comparison between sglang and vllm-gr on GPU `L20`. "
         "Both engines run the same base model weights, dataset sample and scenario matrix "
         "with no trie/constraint mask. Values are canonical offline E2E miss/hit latencies "
-        "in milliseconds; deltas are (vllm-gr − sglang) / sglang × 100."
+        "plus CUDA-event prefill/decode stage latencies in milliseconds; deltas are "
+        "(vllm-gr − sglang) / sglang × 100."
     )
     if not has_data:
         return "\n".join(
@@ -221,10 +240,15 @@ def dashboard_markdown(has_data: bool) -> str:
             '  <div id="sglang-vs-status"></div>',
             *_metric_section("miss", "E2E miss"),
             *_metric_section("hit", "E2E hit"),
+            *_metric_section("prefill_miss", "Prefill miss"),
+            *_metric_section("prefill_hit", "Prefill hit"),
+            *_metric_section("prefill", "Avg Prefill"),
+            *_metric_section("decode", "Decode total (token 1+)"),
             '  <section class="vgr-section"><div class="vgr-section-head"><div><p class="vgr-kicker">Methodology</p><h2>Metric definitions</h2></div><p>How to read the comparison.</p></div><div class="vgr-methodology">'
             "<p><strong>sglang</strong>: unconstrained beam search through <code>sglang.Engine.generate</code> (run with <code>SGLANG_ENABLE_BEAM_DECODE_GRAPH=1</code>), timed as <code>flush_cache &#8594; timed beam miss &#8594; untimed plain seed &#8594; timed beam hit</code> with one outer monotonic clock and a final CUDA fence.</p>"
             "<p><strong>vllm-gr</strong>: unconstrained beam search through <code>GRLLM.beam_search</code> with <code>constraint_mode=none</code>, timed as <code>reset_prefix_cache &#8594; timed miss &#8594; timed hit</code> with one outer monotonic clock and a final CUDA fence.</p>"
             "<p><strong>Comparison</strong>: both engines run the same base model weights, dataset sample (100 prompts) and scenario matrix on GPU L20. The difference is <code>(vllm-gr − sglang) / sglang × 100</code> per scenario; the summary table groups that difference by beam width and batch size and lists the group mean together with the group minimum and maximum. Negative values mean vllm-gr is faster.</p>"
+            "<p><strong>Stage latencies</strong>: post-canonical diagnostic CUDA-event intervals on the engine compute stream. <em>Prefill miss/hit</em> bracket the prefill stage (cold radix/prefix cache for miss, warm cache for hit); <em>Avg Prefill</em> pools the miss and hit prefill samples; <em>Decode total (token 1+)</em> brackets the decode stage from the first decode dispatch to the last decode completion and is a cache-common phase pooled over miss and hit. On vllm-gr the anchors are the <code>GPUBeamStageRunner.execute</code> entry and the output-producing <code>sample</code> completion; on sglang they are the <code>ModelRunner.forward</code> EXTEND/DECODE entry plus the beam-coordinator selection completion.</p>"
             "</div></section>",
             "</div>",
             "",
