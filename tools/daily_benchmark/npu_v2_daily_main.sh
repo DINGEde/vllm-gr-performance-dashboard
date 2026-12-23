@@ -29,6 +29,7 @@ DIAGNOSTIC_PROMPTS="${DIAGNOSTIC_PROMPTS:-100}"
 GENERATED_STEPS="${GENERATED_STEPS:-3}"
 EXECUTION="${EXECUTION:-graph}"
 PER_SCENARIO_TIMEOUT="${PER_SCENARIO_TIMEOUT:-3600}"
+NPU_MEMORY_RETRIES="${NPU_MEMORY_RETRIES:-30}"
 # batch:beam:input. Keep the historical thirty scenarios.
 default_specs="1:128:128 1:128:512 1:128:1024 1:128:5120 1:128:10240 1:256:128 1:256:512 1:256:1024 1:256:5120 1:256:10240 2:128:128 2:128:512 2:128:1024 2:128:5120 2:128:10240 2:256:128 2:256:512 2:256:1024 2:256:5120 2:256:10240 4:128:128 4:128:512 4:128:1024 4:128:5120 4:128:10240 4:256:128 4:256:512 4:256:1024 4:256:5120 4:256:10240"
 SCENARIO_SPECS="$default_specs"
@@ -54,6 +55,7 @@ esac
 [[ "$CACHE_CONTROL" == 0 && "$EXECUTION" == graph && "$GENERATED_STEPS" == 3 ]] ||
   die "this launcher measures standard three-step graph runs"
 if [[ "$mode" != check ]]; then
+  [[ "$NPU_MEMORY_RETRIES" =~ ^(0|[1-9][0-9]{0,3})$ ]] || die "invalid NPU_MEMORY_RETRIES"
   [[ "$NPU_DEVICE_ID" =~ ^[0-7]$ ]] || die "select one allocated NPU_DEVICE_ID (0..7)"
 fi
 # Share a lock across manual and cron invocations of this launcher.
@@ -333,97 +335,137 @@ if [[ -n "$git_subject" ]] && python3 "$script_dir/collect_npu_v2_changes.py" \
 fi
 extra=()
 if [[ "$CACHE_CONTROL" == 1 ]]; then extra+=(--reset-before-repeat); fi
-failed=()
-archived=()
-for spec in "${specs[@]}"; do
+# Validate each attempt before giving it the filename scanned by the builder.
+# Failed copies and failed validation cannot leak into the daily snapshot.
+validate_scenario() {
+  python3 - "$DASHBOARD_DIR/scripts" "$1" "$installed_sha" "$git_sha" "$git_subject" \
+    "$git_branch" "$revision" "$change_file" "$CACHE_CONTROL" "$DIAGNOSTIC_PROMPTS" \
+    "$NUM_PROMPTS" "$NPU_DEVICE_ID" <<'PY'
+import json, math, sys
+from pathlib import Path
+
+_, scripts, name, installed, sha, subject, branch, revision, change_file, control, diag, num, card = sys.argv
+sys.path.insert(0, scripts)
+from build_npu_dashboard import collect_raw_v2_points
+
+path = Path(name)
+slug = path.parent.name
+raw = json.loads(path.read_text(encoding="utf-8"))
+r, = collect_raw_v2_points([path], None)
+if r["scenario_key"] != slug or r["failed"] != 0:
+    sys.exit(f"Invalid scenario or failed requests: {slug}")
+cfg, graph = r["config"], r["graph"]
+batches = int(num) // raw["batch_size"]
+count = min(int(diag), batches)
+expected = "control_zero" if control == "1" else "verified"
+if control != "1" and raw["input_length"] <= (cfg.get("block_size") or 0):
+    expected = "no_reusable_block"
+cache = r.get("prefix_cache", {})
+probe = r.get("diagnostic_prefix_cache", {})
+fields = ["prefill_ms", "decode_ms"] if raw["generated_steps"] > 1 else ["prefill_ms"]
+stage = r["diagnostic_batches"] == count and all(
+    len(raw["diagnostic"][side].get(field, [])) == count
+    and all(math.isfinite(x) and x > 0 for x in raw["diagnostic"][side].get(field, []))
+    for field in fields for side in ("miss", "hit"))
+track = cfg["execution"] == "graph" and raw["generated_steps"] > 1
+graph_ok = (graph.get("verified") is True and graph.get("scope") == "canonical"
+            if track else graph.get("scope") == "disabled")
+def evidence(report, pairs):
+    return (report.get("status") == expected and report.get("observed_pairs") == pairs
+            and report.get("pairs") == pairs and report.get("first_cached_tokens") == 0
+            and (report.get("verified") is True and report.get("repeat_cached_tokens", 0) > 0
+                 if expected == "verified" else report.get("repeat_cached_tokens") == 0))
+ok = (cfg["device_id"] == card
+      and cfg["runtime"] == "native-ascend" and r["completed"] == int(num)
+      and len(r["miss_samples"]) == len(r["hit_samples"]) == batches
+      and stage and graph_ok and evidence(cache, batches) and (not count or evidence(probe, count)))
+print("PASS" if ok else "FAIL", slug, "Stage", count if stage else r.get("diagnostic_unavailable"),
+      "Decode", graph.get("workers", graph), "Cache", cache.get("status"), probe.get("status"),
+      "KV block", cfg.get("block_size"))
+if not ok:
+    print("Cache evidence:", cache, probe)
+    sys.exit(f"Unverified scenario: {slug}")
+change = json.loads(Path(change_file).read_text(encoding="utf-8")) if change_file else None
+raw["source"] = dict(repository="vllm-gr", branch=branch, git_sha=sha, git_subject=subject,
+                     revision_source=f"{revision} (git archive)", installed_gr_sha=installed,
+                     change_since_previous=change)
+path.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+path.replace(path.with_name("vllm-gr-npu-v2.json"))
+PY
+}
+
+memory_waits=0
+run_scenario() {
+  local spec=$1 round=$2 batch beam input slug target logfile output pending rc
   IFS=: read -r batch beam input <<< "$spec"
   slug="b$batch-bw$beam-in$input"
   target="$job/$archive/$slug"
-  mkdir -p "$target"
-  log "=== $slug"
-  # Timeout runs inside Docker so the Python process receives the signal.
-  if native_exec timeout -k 30s "$PER_SCENARIO_TIMEOUT" python "$stage/launch.py" "$stage/driver.py" \
-      --output "$stage/$slug.json" --model "$MODEL_PATH" --catalog "$CATALOG" \
-      --prompt "$PROMPT" --beam-width "$beam" --input-length "$input" --batch-size "$batch" \
-      --max-model-len "$MAX_MODEL_LEN" --generated-steps "$GENERATED_STEPS" \
-      --execution "$EXECUTION" --num-prompts "$NUM_PROMPTS" --warmup-requests "$WARMUP_REQUESTS" \
-      --diagnostic-prompts "$DIAGNOSTIC_PROMPTS" "${extra[@]}" \
-      </dev/null >"$target/benchmark.log" 2>&1 &&
-      docker cp "$cid:$stage/$slug.json" "$target/vllm-gr-npu-v2.json"; then
-    archived+=("$target/vllm-gr-npu-v2.json")
-  else
-    log "FAILED $slug, see $target/benchmark.log"
-    tail -n 18 "$target/benchmark.log" >&2
-    failed+=("$spec")
-  fi
+  mkdir -p "$target" || die "cannot create $target"
+  logfile="$target/benchmark.log"
+  if (( round > 1 )); then logfile="$target/benchmark.retry.log"; fi
+  output="$stage/$slug.$round.json"
+  pending="$target/attempt-$round.partial"
+  log "=== $slug (attempt $round)"
+  while true; do
+    # The driver exits before timing or starting GRLLM if free HBM is too low.
+    # Release its NPU context while waiting. Keep one wait budget for this job.
+    if native_exec timeout -k 30s "$PER_SCENARIO_TIMEOUT" python "$stage/launch.py" "$stage/driver.py" \
+        --output "$output" --model "$MODEL_PATH" --catalog "$CATALOG" \
+        --prompt "$PROMPT" --beam-width "$beam" --input-length "$input" --batch-size "$batch" \
+        --max-model-len "$MAX_MODEL_LEN" --generated-steps "$GENERATED_STEPS" \
+        --execution "$EXECUTION" --num-prompts "$NUM_PROMPTS" --warmup-requests "$WARMUP_REQUESTS" \
+        --diagnostic-prompts "$DIAGNOSTIC_PROMPTS" --check-startup-memory "${extra[@]}" \
+        </dev/null >>"$logfile" 2>&1; then
+      docker cp "$cid:$output" "$pending" && validate_scenario "$pending" && return 0
+      break
+    else
+      rc=$?
+    fi
+    if (( rc != 75 )); then break; fi
+    grep -F '[npu-memory]' "$logfile" | tail -n 1 || true
+    (( memory_waits < NPU_MEMORY_RETRIES )) ||
+      die "NPU $NPU_DEVICE_ID memory wait limit reached at $slug, no publish"
+    memory_waits=$((memory_waits + 1))
+    log "NPU $NPU_DEVICE_ID low memory: retry $slug in 60s ($memory_waits/$NPU_MEMORY_RETRIES)"
+    sleep 60 || die "memory wait interrupted"
+  done
+  log "FAILED $slug (attempt $round), see $logfile"
+  tail -n 18 "$logfile" >&2 || true
+  return 1
+}
+
+archived=()
+pending_specs=("${specs[@]}")
+for round in 1 2; do
+  failed=()
+  for spec in "${pending_specs[@]}"; do
+    if run_scenario "$spec" "$round"; then
+      IFS=: read -r batch beam input <<< "$spec"
+      archived+=("$job/$archive/b$batch-bw$beam-in$input/vllm-gr-npu-v2.json")
+    else
+      failed+=("$spec")
+    fi
+  done
+  if (( ${#failed[@]} == 0 || round == 2 )) || [[ "$mode" == smoke ]]; then break; fi
+  log "Retrying ${#failed[@]} failed scenarios: ${failed[*]}"
+  pending_specs=("${failed[@]}")
 done
 log "matrix done: ${#archived[@]} ok, ${#failed[@]} failed"
 (( ${#archived[@]} > 0 )) || die "no scenarios completed"
-python3 - "$installed_sha" "$git_sha" "$git_subject" "$git_branch" "$revision" "$change_file" "${archived[@]}" <<'PY'
-import json, sys
-from pathlib import Path
-_, installed, sha, subject, branch, revision, change_file, *paths = sys.argv
-change = json.loads(Path(change_file).read_text(encoding="utf-8")) if change_file else None
-for name in paths:
-    path = Path(name)
-    data = json.loads(path.read_text(encoding="utf-8"))
-    data["source"] = dict(repository="vllm-gr", branch=branch, git_sha=sha, git_subject=subject,
-                          revision_source=f"{revision} (git archive)", installed_gr_sha=installed,
-                          change_since_previous=change)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-PY
-
-# Keep incomplete measurements available for local inspection. Only publish
-# after validating every fresh scenario in the generated snapshot.
 python3 "$DASHBOARD_DIR/scripts/build_npu_v2_dashboard.py" \
   --source "$job/runs" --output "$job/docs"
-python3 - "$job/docs/npu-vllm-gr-v2-data.json" "$git_sha" "$CACHE_CONTROL" \
-  "$DIAGNOSTIC_PROMPTS" "$NUM_PROMPTS" "$NPU_DEVICE_ID" "${archived[@]}" <<'PY'
-import json, math, sys
+(( ${#failed[@]} == 0 && ${#archived[@]} == ${#specs[@]} )) || die "incomplete matrix, no publish"
+python3 - "$job/docs/npu-vllm-gr-v2-data.json" "$run_date" "$git_sha" "${archived[@]}" <<'PY'
+import json, sys
 from pathlib import Path
-_, snapshot, sha, control, diag, num, card, *paths = sys.argv
+_, snapshot, day, sha, *paths = sys.argv
 runs = json.loads(Path(snapshot).read_text(encoding="utf-8"))["runs"]
-by_key = {r["scenario_key"]: r for r in runs}
-bad = []
-for name in paths:
-    slug = Path(name).parent.name
-    raw = json.loads(Path(name).read_text(encoding="utf-8"))
-    r = by_key[slug]
-    cfg, graph = r["config"], r["graph"]
-    batches = int(num) // raw["batch_size"]
-    count = min(int(diag), batches)
-    expected = "control_zero" if control == "1" else "verified"
-    if control != "1" and raw["input_length"] <= (cfg.get("block_size") or 0):
-        expected = "no_reusable_block"
-    cache = r.get("prefix_cache", {})
-    probe = r.get("diagnostic_prefix_cache", {})
-    fields = ["prefill_ms", "decode_ms"] if raw["generated_steps"] > 1 else ["prefill_ms"]
-    stage = r["diagnostic_batches"] == count and all(
-        len(raw["diagnostic"][side].get(field, [])) == count
-        and all(math.isfinite(x) and x > 0 for x in raw["diagnostic"][side].get(field, []))
-        for field in fields for side in ("miss", "hit"))
-    track = cfg["execution"] == "graph" and raw["generated_steps"] > 1
-    graph_ok = (graph.get("verified") is True and graph.get("scope") == "canonical"
-                if track else graph.get("scope") == "disabled")
-    def evidence(report, pairs):
-        return (report.get("status") == expected and report.get("observed_pairs") == pairs
-                and report.get("pairs") == pairs and report.get("first_cached_tokens") == 0
-                and (report.get("verified") is True and report.get("repeat_cached_tokens", 0) > 0
-                     if expected == "verified" else report.get("repeat_cached_tokens") == 0))
-    ok = (r["source_meta"]["git_sha"] == sha and cfg["device_id"] == card
-          and cfg["runtime"] == "native-ascend" and r["completed"] == int(num)
-          and len(r["miss_samples"]) == len(r["hit_samples"]) == batches
-          and stage and graph_ok and evidence(cache, batches) and (not count or evidence(probe, count)))
-    print("PASS" if ok else "FAIL", slug, "Stage", count if stage else r.get("diagnostic_unavailable"),
-          "Decode", graph.get("workers", graph), "Cache", cache.get("status"), probe.get("status"),
-          "KV block", cfg.get("block_size"))
-    if not ok:
-        print("Cache evidence:", cache, probe)
-        bad.append(slug)
-if bad:
-    sys.exit("Unverified scenarios: " + ", ".join(bad))
+expected = {Path(p).parent.name for p in paths}
+if (len(expected) != len(paths) or len(runs) != len(expected)
+        or {r["scenario_key"] for r in runs} != expected
+        or any(r["date"] != day or r["source_meta"]["git_sha"] != sha for r in runs)):
+    sys.exit("Snapshot does not match the verified matrix, no publish")
 PY
-(( ${#failed[@]} == 0 )) || die "incomplete matrix, no publish"
 if [[ "$PUSH_DASHBOARD" == 1 ]]; then
   cd "$DASHBOARD_DIR"
   [[ "$(git branch --show-current)" == main && "$(git rev-parse HEAD)" == "$dashboard_sha" &&

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -66,22 +68,30 @@ def launch(tmp_path, *args, success=True, **settings):
     # A private dashboard checkout also tests the default path from a different cwd.
     script = tmp_path / "dashboard" / LAUNCHER
     script.parent.mkdir(parents=True, exist_ok=True)
-    script.write_bytes((ROOT / LAUNCHER).read_bytes().replace(b"\r\n", b"\n"))
+    code = (ROOT / LAUNCHER).read_text(encoding="utf8")
+    host = HOST
+    if args == ("matrix",):
+        code = re.sub(r"(?m)^default_specs=.*$", 'default_specs="1:128:128 1:128:512 1:128:1024"', code)
+        host = HOST.replace("docker() {", "check_docker() {").replace(
+            "source dashboard/", MATRIX_HOST + "\nsource dashboard/"
+        )
+    script.write_bytes(code.encode())
     for file in (
         "tools/daily_benchmark/run_offline_benchmark_npu.py",
         "tools/daily_benchmark/collect_npu_v2_changes.py",
         "scripts/build_npu_v2_dashboard.py",
+        "scripts/build_npu_dashboard.py",
     ):
         dest = tmp_path / "dashboard" / file
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.touch()
+        shutil.copyfile(ROOT / file, dest)
     env = {
         k: os.environ[k]
         for k in ("PATH", "SYSTEMROOT", "TEMP", "TMP")
         if k in os.environ
     }
     result = subprocess.run(
-        [BASH, "-c", HOST, "test", *args],
+        [BASH, "-c", host, "test", *args],
         check=False,
         cwd=tmp_path,
         env=dict(
@@ -103,7 +113,7 @@ def launch(tmp_path, *args, success=True, **settings):
     return result.stdout
 
 
-def test_check_tracks_main_pins_source_and_blocks_drift(tmp_path):
+def make_mirror(tmp_path):
     repo = tmp_path / "gr"
     repo.mkdir()
     git(repo, "init", "-q", "-b", "main")
@@ -127,6 +137,11 @@ def test_check_tracks_main_pins_source_and_blocks_drift(tmp_path):
     (requirements / "cpu.txt").write_bytes(b"-r common.txt\n")
     installed = commit("requirements/common.txt", "packaging>=1\n")
     git(tmp_path, "clone", "--bare", "-q", "gr", "mirror.git")
+    return installed, commit
+
+
+def test_check_tracks_main_pins_source_and_blocks_drift(tmp_path):
+    installed, commit = make_mirror(tmp_path)
     target = commit("vllm_gr/__init__.py", "# updated\n")
 
     check = launch(tmp_path, INSTALLED=installed)
@@ -147,6 +162,7 @@ def test_check_tracks_main_pins_source_and_blocks_drift(tmp_path):
 @pytest.mark.parametrize(
     "mode,settings,message",
     [
+        ("matrix", {"NPU_MEMORY_RETRIES": "-1"}, "invalid NPU_MEMORY_RETRIES"),
         ("smoke", {}, "select one allocated NPU_DEVICE_ID"),
         ("matrix", {"NPU_DEVICE_ID": "0,1"}, "select one allocated NPU_DEVICE_ID"),
         ("daily", {"PUSH_DASHBOARD": "0"}, "Use matrix for a local run"),
@@ -155,3 +171,91 @@ def test_check_tracks_main_pins_source_and_blocks_drift(tmp_path):
 )
 def test_invalid_jobs_stop_before_docker(tmp_path, mode, settings, message):
     assert message in launch(tmp_path, mode, success=False, **settings)
+
+
+# Exercise the real matrix loop, driver exit codes, validator and snapshot builder.
+# Only the Docker transport and wall-clock sleep are fake.
+MATRIX_HOST = r"""
+sleep() { echo "sleep $*" >> calls; }
+docker() {
+  case "$*" in
+    "exec test-id mktemp "*) echo /opt/gr-local/dashboard.12345678 ;;
+    "exec test-id mkdir "*|"exec test-id /bin/bash "*|"exec test-id rm "*|"cp "*"/driver.py") return 0 ;;
+    "exec -i test-id tar "*|"exec -i test-id /bin/bash "*) cat >/dev/null ;;
+    "exec test-id sha256sum "*) sha256sum "gr/${4#*/gr/}" ;;
+    "exec -i -e ASCEND_RT_VISIBLE_DEVICES=6 "*)
+      while [[ $1 != native ]]; do shift; done
+      shift
+      if [[ $1 == python ]]; then cat >/dev/null; return; fi
+      [[ "$*" == *--check-startup-memory* ]] || return 1
+      while [[ $1 != --output ]]; do shift; done
+      echo "${2##*/}" >> calls
+      if [[ "$BLOCKED" == 1 || ! -e ready ]]; then
+        touch ready
+        return 75
+      fi
+      if [[ $2 == *in128.1.json ]]; then return 1; fi
+      return 0 ;;
+    "cp test-id:"*)
+      if [[ $2 == *in512.1.json ]]; then
+        echo '{}' > "$3"
+      else
+        cp "${2##*/}" "$3"
+      fi ;;
+    *) check_docker "$@" ;;
+  esac
+}
+"""
+
+
+def scenario(input_length):
+    hit = input_length > 128
+    status = "verified" if hit else "no_reusable_block"
+    cache = dict(status=status, pairs=1, observed_pairs=1, first_cached_tokens=0,
+                 repeat_cached_tokens=128 if hit else 0, verified=hit,
+                 verified_pairs=int(hit), samples=[{"status": status}])
+    sample = dict(e2e_ms=[2], prefill_ms=[1], decode_ms=[1])
+    return dict(
+        schema_version="vllm-gr.offline.raw.v2", device="npu", distributions={},
+        batch_size=1, beam_width=128, input_length=input_length, generated_steps=3,
+        failed=0, completed=1, num_prompts=1, miss=sample, hit=sample,
+        engine_config=dict(device_id="6", block_size=128, runtime="native-ascend",
+                           npu_execution="graph"),
+        npu_beam_graph=dict(verified=True, scope="canonical"),
+        prefix_cache=dict(cache, scope="canonical"),
+        diagnostic=dict(num_prompts=1, miss=sample, hit=sample,
+                        prefix_cache=dict(cache, scope="diagnostic")),
+    )
+
+
+@pytest.mark.parametrize("case", ["recovered", "bad_graph", "low_memory"])
+def test_matrix_memory_wait_and_retry(tmp_path, case):
+    installed, _ = make_mirror(tmp_path)
+    for length, attempt in [(128, 2), (512, 2), (1024, 1)]:
+        raw = scenario(length)
+        if case == "bad_graph" and length == 512:
+            raw["npu_beam_graph"]["verified"] = False
+        (tmp_path / f"b1-bw128-in{length}.{attempt}.json").write_text(json.dumps(raw))
+    output = launch(
+        tmp_path, "matrix", success=case == "recovered",
+        INSTALLED=installed, BLOCKED=str(int(case == "low_memory")),
+        NPU_MEMORY_RETRIES="1", NPU_DEVICE_ID="6", NUM_PROMPTS="1",
+        RESULTS_DIR="results",
+    )
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert calls[:3] == ["b1-bw128-in128.1.json", "sleep 60", "b1-bw128-in128.1.json"]
+    if case == "low_memory":
+        assert len(calls) == 3
+        assert "memory wait limit reached" in output
+        return
+    assert calls[3:] == [
+        "b1-bw128-in512.1.json", "b1-bw128-in1024.1.json",
+        "b1-bw128-in128.2.json", "b1-bw128-in512.2.json",
+    ]
+    assert len(list((tmp_path / "results").rglob("benchmark.retry.log"))) == 2
+    assert "Retrying 2 failed scenarios" in output
+    if case == "bad_graph":
+        assert "incomplete matrix, no publish" in output
+        assert "2 ok, 1 failed" in output
+    else:
+        assert "PASS 3/3" in output

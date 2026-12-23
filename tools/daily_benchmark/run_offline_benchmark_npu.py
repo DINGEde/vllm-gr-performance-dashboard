@@ -40,6 +40,9 @@ from unittest import mock
 # Mirrors vllm_gr.config.MAX_CANDIDATE_WIDTH / CONSTRAINT_TABLE_MAX_DECODE_STEPS.
 MAX_CANDIDATE_WIDTH = 256
 MAX_DECODE_STEPS = 3
+GPU_MEMORY_UTILIZATION = 0.5
+# The host launcher waits between probes without holding a device context.
+LOW_MEMORY_EXIT = 75
 
 BEGIN_TOKEN = "<|sid_begin|>"
 END_TOKEN = "<|sid_end|>"
@@ -291,7 +294,7 @@ def build_engine_kwargs(
         "max_num_batched_tokens": max(max_model_len, batch_size * (input_length + 1)),
         "max_num_seqs": max(beam_width, batch_size),
         "max_logprobs": candidate_width,
-        "gpu_memory_utilization": 0.5,
+        "gpu_memory_utilization": GPU_MEMORY_UTILIZATION,
         "enforce_eager": execution == "eager",
     }
     return kwargs
@@ -302,6 +305,25 @@ def _get_npu() -> Any:
     import torch_npu  # noqa: F401 - registers torch.npu on Ascend
 
     return torch.npu
+
+
+def has_startup_memory(npu: Any) -> bool:
+    """Check the same device and utilization as the single-card GR engine."""
+    if npu.device_count() != 1:
+        raise RuntimeError("the memory check requires one visible NPU")
+    # ASCEND_RT_VISIBLE_DEVICES maps the selected physical card to logical 0.
+    free, total = npu.mem_get_info(0)
+    if not 0 <= free <= total or total <= 0:
+        raise RuntimeError(f"invalid NPU memory reading: free={free}, total={total}")
+    required = math.ceil(total * GPU_MEMORY_UTILIZATION)
+    gib = 1024**3
+    print(
+        f"[npu-memory] card={os.environ.get('ASCEND_RT_VISIBLE_DEVICES')} "
+        f"free={free / gib:.2f} GiB, total={total / gib:.2f} GiB, "
+        f"required={required / gib:.2f} GiB",
+        flush=True,
+    )
+    return free >= required
 
 
 def _run_beam_call(llm: Any, prompts: list[dict[str, Any]], params: Any) -> list[Any]:
@@ -1044,6 +1066,8 @@ def runtime_versions() -> dict[str, str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--check-startup-memory", action="store_true",
+                        help="Exit 75 before engine startup if the selected NPU lacks free memory.")
     parser.add_argument("--model", default="OpenOneRec/OneRec-1.7B")
     parser.add_argument("--task", default="video")
     parser.add_argument(
@@ -1091,7 +1115,9 @@ def main() -> int:
     os.environ.setdefault("VLLM_ENABLE_V1_MULTIPROCESSING", "0")
     if args.diagnostic_prompts > 0 and os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] != "0":
         parser.error("stage timing requires VLLM_ENABLE_V1_MULTIPROCESSING=0")
-    _get_npu()
+    npu = _get_npu()
+    if args.check_startup_memory and not has_startup_memory(npu):
+        return LOW_MEMORY_EXIT
     _npu_event_sanity()
 
     if args.batch_size > 1 and args.num_prompts % args.batch_size:
@@ -1474,7 +1500,7 @@ def main() -> int:
             "single_request": args.batch_size == 1,
             "max_num_seqs": max(args.beam_width, args.batch_size),
             "max_model_len": args.max_model_len,
-            "gpu_memory_utilization": 0.5,
+            "gpu_memory_utilization": GPU_MEMORY_UTILIZATION,
             "scheduling_policy": "fcfs",
             "beam_api": "beam_search_v1",
             "beam_execution_mode": "v1",

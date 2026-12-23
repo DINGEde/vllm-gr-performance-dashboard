@@ -35,6 +35,48 @@ def benchmark():
 
 
 @pytest.mark.cpu_test
+def test_startup_memory_uses_visible_device_and_unrounded_bytes(benchmark, monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "6")
+    npu = Mock()
+    npu.device_count.return_value = 1
+    total = 60 * 1024**3
+    npu.mem_get_info.return_value = (total // 2 - 1, total)
+    assert not benchmark.has_startup_memory(npu)
+    npu.mem_get_info.assert_called_once_with(0)
+    npu.mem_get_info.return_value = (total // 2, total)
+    assert benchmark.has_startup_memory(npu)
+    npu.mem_get_info.return_value = (0, 0)
+    with pytest.raises(RuntimeError, match="invalid NPU memory"):
+        benchmark.has_startup_memory(npu)
+    npu.device_count.return_value = 2
+    with pytest.raises(RuntimeError, match="one visible"):
+        benchmark.has_startup_memory(npu)
+
+
+@pytest.mark.cpu_test
+def test_low_memory_exits_before_engine_or_timing(benchmark, monkeypatch, tmp_path):
+    import sys
+    from unittest.mock import Mock
+
+    output = tmp_path / "out.json"
+    npu = Mock()
+    npu.device_count.return_value = 1
+    npu.mem_get_info.return_value = (1876, 6096)
+    monkeypatch.setattr(benchmark, "_get_npu", lambda: npu)
+    monkeypatch.setattr(benchmark, "_npu_event_sanity", lambda: pytest.fail("started timing"))
+    monkeypatch.setattr(sys, "argv", [
+        "driver.py", "--output", str(output), "--catalog", "catalog.json",
+        "--prompt", "prompt.txt", "--beam-width", "128", "--input-length", "128",
+        "--check-startup-memory",
+    ])
+    monkeypatch.setenv("VLLM_ENABLE_V1_MULTIPROCESSING", "0")
+    assert benchmark.main() == 75
+    assert not output.exists()
+
+
+@pytest.mark.cpu_test
 def test_distribution_ms_percentiles_and_unit(benchmark) -> None:
     d = benchmark.distribution_ms([1.0, 2.0, 3.0, 4.0, 5.0])
     assert d["unit"] == "ms"

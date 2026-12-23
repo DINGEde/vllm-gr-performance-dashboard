@@ -53,6 +53,27 @@ temporary container directory, verifies the imported GR path and leaves
 and the installation's `source.installed_gr_sha`. Logs and results remain
 under the printed host directory even if validation fails.
 
+### Memory checks and scenario retries
+
+Before starting each engine (including a retry), the driver reads free and
+total HBM on logical NPU 0, the single card selected by `NPU_DEVICE_ID`.
+It requires the same 50% of total memory as the engine. If memory is low,
+the driver exits with status 75 before timing begins. The host waits 60
+seconds and starts the same scenario again on the same card. The driver
+releases its device context during the wait. The whole job shares a limit
+of 30 waits by default. Set `NPU_MEMORY_RETRIES` to change the limit, or
+use 0 to stop on the first low reading. Exhaustion stops publication.
+`check` stays card-free.
+
+After the first pass, `matrix` and `daily` retry each failed scenario once.
+This includes driver errors, timeouts, failed copies and failed Stage, Graph
+or prefix-cache checks. The retry keeps the original GR commit and parameters.
+Successful scenarios are retained. The first and second attempts log to
+`benchmark.log` and `benchmark.retry.log` in each scenario directory.
+Only validated raw results enter the snapshot. If any scenario still fails,
+the job exits with a nonzero status and the results stay local. The `smoke`
+mode checks memory but does not run a second pass.
+
 ### Schedule publication
 
 Use a clean dashboard `main` tracking `origin/main` with noninteractive Git
