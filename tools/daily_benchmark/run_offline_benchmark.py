@@ -1305,6 +1305,11 @@ def main() -> int:
         gr_config=gr_config,
     )
 
+    # On L20, this full 40960-token capture grid leaves 4.09 GiB for KV
+    # after unconstrained warmup. The engine needs at least 4.38 GiB.
+    if args.unconstrained_e2e and (args.batch_size, args.input_length, args.beam_width) == (4, 10240, 256):
+        engine_kwargs["gpu_memory_utilization"] = 0.52
+
     model_runner = "v2" if os.environ.get("VLLM_USE_V2_MODEL_RUNNER") == "1" else "v1"
     graph_config = configure_prefill_graph(
         engine_kwargs,
@@ -1385,6 +1390,7 @@ def main() -> int:
     if args.unconstrained_e2e:
         comparison = {
             "constraint_mode": "none",
+            "gpu_memory_utilization": engine_kwargs["gpu_memory_utilization"],
             "prompt_token_ids_sha256": prompt_digest,
             "num_batches": len(miss_samples),
             "latency_ms": {
