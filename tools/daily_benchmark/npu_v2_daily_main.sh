@@ -5,7 +5,7 @@
 # matrix  run the complete matrix locally
 # daily   pull dashboard main, test all 30 on one GR SHA, then publish
 # GR_BENCH_SHA (optional) pins an exact commit on fetched origin/main for a manual rerun.
-# Cron should leave it unset. The all2 installation marker is always read-only.
+# Cron should leave it unset. The container installation marker is always read-only.
 set -euo pipefail
 export GIT_TERMINAL_PROMPT=0
 export PYTHONDONTWRITEBYTECODE=1
@@ -91,7 +91,7 @@ for file in "$script_dir/run_offline_benchmark_npu.py" "$script_dir/collect_npu_
 done
 cid="$(docker inspect --format '{{.Id}}' "$CONTAINER_NAME")"
 installed_sha="$(docker exec "$cid" cat /opt/ascend-build/gr.manual.revision)"
-[[ "$installed_sha" =~ ^[0-9a-f]{40}$ ]] || die "invalid all2 installation revision"
+[[ "$installed_sha" =~ ^[0-9a-f]{40}$ ]] || die "invalid installation revision in $CONTAINER_NAME"
 git -C "$PROJECT_DIR" cat-file -e "$installed_sha^{commit}" ||
   die "host GR checkout does not contain the installed commit $installed_sha"
 # Only use files from the fetched commit. No checkout, reset, or changes to the
@@ -130,15 +130,25 @@ protected = (
     "docker/ascend/xllm-ops-info.patch", "tools/npu/build_xllm_binding.py",
     "tools/packaging/apply_gr_cli_patch.py", "docs/cli/patches", "requirements/npu.txt",
 )
-# Old and new file blob IDs reviewed between GR 22700435 and 1f9364b.
-# New source-only commits with identical build inputs also qualify.
+# Each entry is a directed pair of exact file blobs, never a path-wide exemption.
+# GR 22700435 -> 1f9364b (all2) and bde5b1b5 -> e59b28de (all3).
 reviewed = {
-    "pyproject.toml": ("4845c8fa8ea14882f5ce70d460a6e346dd4f61e8",
-                       "463b15d9acb9d3db7a783b26827c37b60fee9dac", "pytest mlu_test marker"),
-    "setup.py": ("3bd5de9755666c52aa726c7d64cc35d7505e1c4d",
-                 "53f0ba7cb4bf1b421a4b8afdb1716210c0518ced", "MLU and sdist target selection"),
-    "requirements/cpu.txt": ("9682db6bda711defca7e8364d86d88dbd0d56d8a",
-                             "0b9529363701de9d0280519cc4f4a6e231193491", "pandas moved from common"),
+    "pyproject.toml": {
+        ("4845c8fa8ea14882f5ce70d460a6e346dd4f61e8",
+         "463b15d9acb9d3db7a783b26827c37b60fee9dac"): "pytest mlu_test marker",
+        ("463b15d9acb9d3db7a783b26827c37b60fee9dac",
+         "5cc639ab5b6c089018ffc4ffed66acc63ec1f1dc"): "BuildKit vertexes spelling exception (#1259)",
+    },
+    "setup.py": {
+        ("3bd5de9755666c52aa726c7d64cc35d7505e1c4d",
+         "53f0ba7cb4bf1b421a4b8afdb1716210c0518ced"): "MLU and sdist target selection",
+        ("88e1f3215a59a83206c57659ed8a9060572c6261",
+         "1585df6e24789e0faa230fa997fed64de1270b2c"): "warning for unset VLLM_GR_TARGET_DEVICE (#1119)",
+    },
+    "requirements/cpu.txt": {
+        ("9682db6bda711defca7e8364d86d88dbd0d56d8a",
+         "0b9529363701de9d0280519cc4f4a6e231193491"): "pandas moved from common",
+    },
 }
 changes = git("diff", "--no-renames", "--raw", "-z", "--no-abbrev", installed, target,
               "--", *protected, *reviewed).split(b"\0")
@@ -146,10 +156,9 @@ blocked = []
 for meta, name in zip(changes[::2], changes[1::2]):
     path = name.decode("utf-8")
     old_mode, new_mode, before, after, status = meta.decode("ascii").split()
-    rule = reviewed.get(path)
-    if (rule and status == "M" and old_mode == ":100644" and new_mode == "100644"
-            and (before, after) == rule[:2]):
-        print(f"Reviewed {path}: {rule[2]}", file=sys.stderr)
+    reason = reviewed.get(path, {}).get((before, after))
+    if reason and status == "M" and old_mode == ":100644" and new_mode == "100644":
+        print(f"Reviewed {path}: {reason}", file=sys.stderr)
     else:
         blocked.append(path)
 if blocked:
@@ -162,7 +171,7 @@ print(json.dumps({name: git("show", f"{target}:requirements/{name}").decode("utf
 PY
 }
 declarations="$(collect_requirements)" ||
-  die "review/update the all2 environment before benchmarking. No publication."
+  die "review/update the $CONTAINER_NAME environment before benchmarking. No publication."
 log "Checking npu.txt -> cpu.txt -> common.txt in the container's /opt/venv"
 check_deps="$(cat <<'PY'
 import json
