@@ -204,6 +204,10 @@ def validate_summary(data: dict[str, Any]) -> None:
     latency_metrics = OFFLINE_LATENCY_METRICS if execution_mode == "offline" else ONLINE_LATENCY_METRICS
     for name in latency_metrics:
         validate_latency_distribution(name, require_object(latency, name))
+    comparison_keys = ("e2el_unconstrained", "e2el_hit_unconstrained")
+    if any(key in latency for key in comparison_keys):
+        for key in comparison_keys:
+            validate_latency_distribution(key, require_object(latency, key))
     if execution_mode == "offline" and "decode" in latency:
         validate_latency_distribution("decode", require_object(latency, "decode"))
     for name in (
@@ -666,7 +670,7 @@ def dashboard_markdown(has_runs: bool) -> str:
             '    <div id="vgr-miss-hit-breakdown" aria-live="polite"></div>',
             "  </section>",
             '  <section class="vgr-section">',
-            '    <div class="vgr-section-head"><div><p class="vgr-kicker">Established metrics</p><h2 id="vgr-core-trends-title">Core performance history</h2></div><p>Runtime releases have separate trend lines. Purple diamonds identify vLLM 0.34 and orange diamonds identify newer releases. Dotted segments mark a measurement-version change.</p></div>',
+            '    <div class="vgr-section-head"><div><p class="vgr-kicker">Established metrics</p><h2 id="vgr-core-trends-title">Core performance history</h2></div><p>Blue dashed lines show unconstrained E2E. Other E2E lines show constrained runs by release. Purple diamonds identify vLLM 0.34 and orange diamonds identify newer releases. Dotted segments mark a measurement-version change.</p></div>',
             '    <div class="vgr-trend-grid" id="vgr-core-trend-grid" aria-live="polite"></div>',
             "  </section>",
             '  <section class="vgr-section">',

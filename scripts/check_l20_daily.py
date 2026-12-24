@@ -37,6 +37,11 @@ ADDED_SCENARIOS = {
     "bw256-in512-b2",
     "bw256-in512-b4",
 }
+UNCONSTRAINED_FROM = "2026-12-25"
+UNCONSTRAINED_METRICS = {
+    "e2el_unconstrained": "无约束 E2E miss",
+    "e2el_hit_unconstrained": "无约束 E2E hit",
+}
 METRICS = {
     "e2el": "E2E miss",
     "e2el_hit": "E2E hit",
@@ -106,13 +111,16 @@ def check(runs, today: date):
                 issues.append(f"{day} `{key}` {reason}")
     regressions = []
     skipped = []
+    metrics = METRICS.copy()
+    if dates[0] >= UNCONSTRAINED_FROM:
+        metrics.update(UNCONSTRAINED_METRICS)
     for key, current in usable[dates[0]].items():
         previous = usable[dates[1]].get(key)
-        for metric, label in METRICS.items():
+        for metric, label in metrics.items():
             current_value = mean(current, metric)
             if current_value is None:
                 issues.append(f"{dates[0]} `{key}` 缺少有效 {label} 均值")
-            if previous is None:
+            if previous is None or (metric in UNCONSTRAINED_METRICS and dates[1] < UNCONSTRAINED_FROM):
                 continue
             previous_value = mean(previous, metric)
             if previous_value is None:

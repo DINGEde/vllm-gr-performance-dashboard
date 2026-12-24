@@ -230,6 +230,25 @@ for (const metric of ["e2el", "e2el_hit"]) {
 }
 check("V2 E2E-only does not invent stage values", emptyState(trend.lineChart(paired.filter(r => r.scenario.server_args.model_runner === "v2"), "prefill", "mean", {...META, measurement: "stage"})));
 
+// The first day with a comparison must not connect back to a constrained point.
+for (const metric of ["e2el", "e2el_hit"]) {
+  const rows = ["20", "21", "22"].map((day, i) => {
+    const row = runOn("2026-12-" + day, V1_API, 50);
+    row.environment = {hardware: "L20", runtime: {vllm_version: "0.36.0rc0"}};
+    row.results.latency_ms[metric] = {p95: 50};
+    if (i) row.results.latency_ms[metric + "_unconstrained"] = {p95: 33};
+    return row;
+  });
+  const chart = trend.lineChart(rows, metric, "p95", META);
+  check(metric + ": paired mode labels", chart.includes("Constrained") && chart.includes("Unconstrained"));
+  check(metric + ": no invented history", markersOf(chart).length === 5);
+  check(metric + ": separate mode segments", (chart.match(/class="vgr-trend-line[^"]*"><title>/g) || []).length === 3);
+  check(metric + ": one blue segment", (chart.match(/class="vgr-trend-line is-unconstrained"><title>/g) || []).length === 1);
+  rows[2].environment.runtime.vllm_version = "0.37.0";
+  check(metric + ": no cross-release comparison line",
+    !trend.lineChart(rows, metric, "p95", META).includes('class="vgr-trend-line is-unconstrained"><title>'));
+}
+
 // Exercise V2 as the default and verify that V1 history remains selectable.
 const data = JSON.parse(fs.readFileSync(path.join(REPO, "docs", "vllm-gr-dashboard-data.json"), "utf8"));
 // Include a newer V2 result even when the checked-in generated JSON predates

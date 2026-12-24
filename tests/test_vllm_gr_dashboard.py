@@ -201,6 +201,12 @@ def test_offline_summary_accepts_issue_aligned_phase_metrics() -> None:
     }
     offline["results"].pop("cache", None)
     builder.validate_summary(offline)
+    latency = offline["results"]["latency_ms"]
+    latency["e2el_unconstrained"] = deepcopy(base)
+    with pytest.raises(ValueError, match="e2el_hit_unconstrained"):
+        builder.validate_summary(offline)
+    latency["e2el_hit_unconstrained"] = deepcopy(base)
+    builder.validate_summary(offline)
 
 
 @pytest.mark.cpu_test

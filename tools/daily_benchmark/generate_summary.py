@@ -303,6 +303,7 @@ def main() -> int:
     parser.add_argument("--container-digest")
     parser.add_argument("--cpu-timing-dir", type=Path)
     parser.add_argument("--source-change", type=Path)
+    parser.add_argument("--unconstrained-result", type=Path)
     args = parser.parse_args()
 
     raw = json.loads(args.raw_result.read_text(encoding="utf-8"))
@@ -435,6 +436,14 @@ def main() -> int:
             "e2el": distributions["e2e_ms_miss"],
             "e2el_hit": distributions["e2e_ms_hit"],
         }
+        if args.unconstrained_result:
+            comparison = json.loads(args.unconstrained_result.read_text(encoding="utf-8"))
+            if (comparison["constraint_mode"] != "none"
+                    or comparison["num_batches"] != raw["num_batches"]
+                    or comparison["prompt_token_ids_sha256"] != raw["prompt_token_ids_sha256"]):
+                raise ValueError("Unconstrained sample does not match the canonical workload")
+            for key in ("e2el", "e2el_hit"):
+                latency_metrics[key + "_unconstrained"] = comparison["latency_ms"][key]
         diagnostic_raw = raw.get("diagnostic") or {}
         diagnostic_distributions = diagnostic_raw.get("distributions", {})
         diagnostic_miss = diagnostic_raw.get("miss", {})

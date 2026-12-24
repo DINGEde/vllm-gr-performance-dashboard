@@ -260,16 +260,26 @@
   function lineChart(runs, metric, percentile, meta) {
     const points = runs
       .filter(trendSampleIsComparable)
-      .map((run) => ({ run, value: metricValue(run, metric, percentile, meta.measurement) }))
+      .flatMap((run) => {
+        const samples = [{ run, value: metricValue(run, metric, percentile, meta.measurement) }];
+        if (meta.measurement === "canonical" && ["e2el", "e2el_hit"].includes(metric)) {
+          const value = number(run.results?.latency_ms?.[metric + "_unconstrained"]?.[percentile]);
+          if (value !== null) samples.push({ run, value, unconstrained: true });
+        }
+        return samples;
+      })
       .filter((point) => point.value !== null);
     if (!points.length) return '<div class="vgr-empty">No values are available for this selection.</div>';
 
     const width = 1040;
-    const height = 360;
+    const comparing = points.some((point) => point.unconstrained);
+    const modeLabel = (point) => point.unconstrained ? "Unconstrained" : "Constrained";
+    const seriesLabel = (point) => trendSeriesLabel(point.run) + (comparing ? " · " + modeLabel(point) : "");
+    const height = comparing ? 394 : 360;
     const left = 72;
     const right = 28;
     const top = 28;
-    const bottom = 88;
+    const bottom = comparing ? 122 : 88;
     const plotW = width - left - right;
     const plotH = height - top - bottom;
     const domain = yDomain(points.map((point) => point.value));
@@ -297,7 +307,8 @@
       grid.push(`<text x="${left - 12}" y="${yy + 4}" text-anchor="end" class="vgr-axis-label">${escapeHtml(fmt(value))}</text>`);
     }
     const hasLegacyPipeline = points.some(({ run }) => dashboardRelease(run) === "historical" && pipelineVersion(run) === LEGACY_PIPELINE);
-    function seriesStyle(run) {
+    function seriesStyle({ run, unconstrained }) {
+      if (unconstrained) return " is-unconstrained";
       const release = dashboardRelease(run);
       if (release !== "historical") return release === "0.34" ? " is-vllm-034" : " is-current-release";
       return hasLegacyPipeline && pipelineVersion(run) !== LEGACY_PIPELINE ? " is-historical-persistent" : "";
@@ -309,20 +320,20 @@
     const grouped = new Map();
     const legendSeries = new Map();
     for (const point of points) {
-      const versions = JSON.stringify([dashboardRelease(point.run), pipelineKey(point.run)]);
+      const versions = JSON.stringify([dashboardRelease(point.run), pipelineKey(point.run), !!point.unconstrained]);
       const key = JSON.stringify([versions, scenarioKey(point.run)]);
       if (!grouped.has(key)) grouped.set(key, []);
       grouped.get(key).push(point);
-      legendSeries.set(versions, point.run);
+      legendSeries.set(versions, point);
     }
     const series = [...grouped.values()].sort(([first], [second]) => seriesOrder(first.run) - seriesOrder(second.run));
     const segments = series.map((seriesPoints) => {
       seriesPoints.sort((a, b) => a.run.run.date.localeCompare(b.run.run.date));
       return seriesPoints.slice(1).map((point, index) => {
         const previous = seriesPoints[index];
-        const style = seriesStyle(point.run);
+        const style = seriesStyle(point);
         const changed = metricSeriesVersion(previous.run, meta.measurement) !== metricSeriesVersion(point.run, meta.measurement);
-        const description = changed ? "Measurement version changed within this series" : trendSeriesLabel(point.run);
+        const description = changed ? "Measurement version changed within this series" : seriesLabel(point);
         return `<line x1="${x(previous.run.run.date)}" y1="${y(previous.value)}" x2="${x(point.run.run.date)}" y2="${y(point.value)}" class="vgr-trend-line${style}${changed ? " is-method-change" : ""}"><title>${escapeHtml(description)}</title></line>`;
       }).join("");
     }).join("");
@@ -334,19 +345,21 @@
       const version = vllmRuntimeVersion(point.run);
       const versionLabel = version ? `vLLM ${version}` : "Version unrecorded";
       const title = [point.run.run.date, point.run.scenario.name, versionLabel,
-        pipelineLabel(point.run), sourceLabel(point.run), metricSeriesVersion(point.run, meta.measurement), `${fmt(point.value)} ${meta.unit}`].filter(Boolean).join(" · ");
-      const marker = release
+        pipelineLabel(point.run), comparing && modeLabel(point), sourceLabel(point.run), metricSeriesVersion(point.run, meta.measurement), `${fmt(point.value)} ${meta.unit}`].filter(Boolean).join(" · ");
+      const marker = release && !point.unconstrained
         ? `<polygon points="${xx},${yy - 9} ${xx + 9},${yy} ${xx},${yy + 9} ${xx - 9},${yy}"><title>${escapeHtml(title)}</title></polygon>`
         : `<circle cx="${xx}" cy="${yy}" r="5"><title>${escapeHtml(title)}</title></circle>`;
       const valueLabel = (showValueLabels && labeledDates.has(point.run.run.date))
-        ? `<text x="${xx}" y="${yy + (release ? -14 : 22)}" text-anchor="middle" class="vgr-value-label">${escapeHtml(fmt(point.value))}</text>`
+        ? `<text x="${xx}" y="${yy + (release && !point.unconstrained ? -14 : 22)}" text-anchor="middle" class="vgr-value-label">${escapeHtml(fmt(point.value))}</text>`
         : "";
-      return `<g class="vgr-point${seriesStyle(point.run)}">${marker}${valueLabel}</g>`;
+      return `<g class="vgr-point${seriesStyle(point)}">${marker}${valueLabel}</g>`;
     }).join("")).join("");
-    const xLabels = labelIndexes.map((index) => `<text x="${x(dates[index])}" y="${height - 58}" text-anchor="middle" class="vgr-axis-label">${escapeHtml(dates[index].slice(5))}</text>`).join("");
-    const legend = [...legendSeries.values()].sort((a, b) => seriesOrder(a) - seriesOrder(b))
-      .map((run, index) => {
-        return `<g transform="translate(${left + index * 240}, ${height - 34})" class="vgr-series-legend"><line x1="0" y1="0" x2="24" y2="0" class="vgr-trend-line${seriesStyle(run)}"/><text x="31" y="4" class="vgr-axis-label">${escapeHtml(trendSeriesLabel(run))}</text></g>`;
+    const xLabels = labelIndexes.map((index) => `<text x="${x(dates[index])}" y="${top + plotH + 30}" text-anchor="middle" class="vgr-axis-label">${escapeHtml(dates[index].slice(5))}</text>`).join("");
+    const legend = [...legendSeries.values()].sort((a, b) => seriesOrder(a.run) - seriesOrder(b.run))
+      .map((point, index) => {
+        const column = comparing ? index % 2 : index;
+        const row = comparing ? Math.floor(index / 2) : 0;
+        return `<g transform="translate(${left + column * (comparing ? 470 : 240)}, ${top + plotH + 54 + row * 18})" class="vgr-series-legend"><line x1="0" y1="0" x2="24" y2="0" class="vgr-trend-line${seriesStyle(point)}"/><text x="31" y="4" class="vgr-axis-label">${escapeHtml(seriesLabel(point))}</text></g>`;
       }).join("");
     return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(meta.label)} ${escapeHtml(percentile)} daily trend"><text x="18" y="${top + plotH / 2}" transform="rotate(-90 18 ${top + plotH / 2})" text-anchor="middle" class="vgr-axis-title">${escapeHtml(meta.label)} (${escapeHtml(meta.unit)})</text>${grid.join("")}${segments}${marks}${xLabels}${legend}<text x="${left + plotW / 2}" y="${height - 4}" text-anchor="middle" class="vgr-axis-title">Run date</text></svg>`;
   }

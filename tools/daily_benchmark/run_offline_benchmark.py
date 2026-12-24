@@ -803,18 +803,13 @@ def build_v1_constraint_config(
     }
 
 
-def build_gr_constraint_config(
-    v1_config: dict[str, Any], schedule: dict[str, Any],
-) -> dict[str, Any]:
-    """Translate the selected CUDA table and per-stage widths to the gr API."""
-    beam = v1_config["beam"]
-    table = v1_config["constraint_table"]
+def daily_beam_config(beam_width: int, schedule: dict[str, Any]) -> dict[str, Any]:
     steps = schedule["generated_steps"]
-    widths = schedule["dynamic_beam_widths"] or [beam["max_width"]] * steps
+    widths = schedule["dynamic_beam_widths"] or [beam_width] * steps
     candidates = schedule["per_parent_beam_widths"] or widths
-    if max(widths) != beam["max_width"]:
+    if max(widths) != beam_width:
         raise ValueError("--beam-width must equal the maximum retained width on this vllm-gr revision")
-    # Table startup requires a three-stage schedule. Shorter requests still
+    # Daily startup requires a three-stage schedule. Shorter requests still
     # declare and use only their requested stages in BeamSearchParams.
     padding = MAX_DECODE_STEPS - steps
     return {
@@ -822,6 +817,17 @@ def build_gr_constraint_config(
         "candidate_width": candidates + [candidates[-1]] * padding,
         "result_width": schedule["result_width"],
         "max_decode_steps": MAX_DECODE_STEPS,
+    }
+
+
+def build_gr_constraint_config(
+    v1_config: dict[str, Any], schedule: dict[str, Any],
+) -> dict[str, Any]:
+    """Translate the selected CUDA table and per-stage widths to the gr API."""
+    beam = v1_config["beam"]
+    table = v1_config["constraint_table"]
+    return {
+        **daily_beam_config(beam["max_width"], schedule),
         "worker_decision": beam["worker_decision"],
         "beam_graph_enabled": beam["graph_enabled"],
         "enable_short_suffix_attention": beam["enable_short_suffix_attention"],
@@ -1083,6 +1089,8 @@ def main() -> int:
         metavar="{auto,true,false}",
         help="explicitly set beam_engine_driven (default: auto-detect)",
     )
+    parser.add_argument("--unconstrained-e2e", action="store_true",
+                        help="Run paired E2E only with gr.constraint_mode=none.")
     args = parser.parse_args()
     if args.beam_engine_driven is not None:
         v = args.beam_engine_driven.strip().lower()
@@ -1257,7 +1265,18 @@ def main() -> int:
     v1_resource: dict[str, str] | None = None
     v1_config: dict[str, Any] | None = None
     gr_config: dict[str, Any] | None = None
-    if args.beam_api == "v1":
+    if args.unconstrained_e2e:
+        if not uses_gr_config or args.beam_api != "v1":
+            parser.error("unconstrained E2E requires the gr configuration API")
+        gr_config = {
+            **daily_beam_config(args.beam_width, schedule),
+            "worker_decision": True,
+            "beam_graph_enabled": True,
+            "enable_short_suffix_attention": True,
+            "constraint_mode": "none",
+        }
+        args.diagnostic_prompts = 0
+    elif args.beam_api == "v1":
         v1_config, v1_resource = build_v1_constraint_config(
             catalog=args.catalog,
             tokenizer=tokenizer,
@@ -1360,6 +1379,23 @@ def main() -> int:
                 # Optional provenance must not discard completed E2E samples.
                 graph_execution = [{"unavailable": f"{type(exc).__name__}: {exc}"}]
 
+    prompt_digest = hashlib.sha256(
+        json.dumps(prompt_token_ids_list, separators=(",", ":")).encode()
+    ).hexdigest()
+    if args.unconstrained_e2e:
+        comparison = {
+            "constraint_mode": "none",
+            "prompt_token_ids_sha256": prompt_digest,
+            "num_batches": len(miss_samples),
+            "latency_ms": {
+                key: distribution_ms([float(sample["e2e_ms"]) for sample in samples])
+                for key, samples in (("e2el", miss_samples), ("e2el_hit", hit_samples))
+            },
+        }
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(comparison, indent=2) + "\n", encoding="utf-8")
+        return 0
+
     finished_at = datetime.now(timezone.utc)
     use_v2_runner = model_runner == "v2" and args.beam_api == "v1"
     fields = (
@@ -1410,9 +1446,7 @@ def main() -> int:
         "task": args.task,
         "dataset_kind": dataset_kind,
         "dataset_source": dataset_source,
-        "prompt_token_ids_sha256": hashlib.sha256(
-            json.dumps(prompt_token_ids_list, separators=(",", ":")).encode()
-        ).hexdigest(),
+        "prompt_token_ids_sha256": prompt_digest,
         "num_prompts": args.num_prompts,
         "warmup_requests": args.warmup_requests,
         "beam_width": args.beam_width,

@@ -56,11 +56,18 @@ docker() {
   if [[ "$1" == inspect || "$1" == image ]]; then echo fake; return 0; fi
   if [[ "$*" == *run_offline_benchmark.py* ]]; then
     printf '%s\n' "$*" >>"$TEST_ROOT/docker-calls"
+    if [[ "$*" == *--unconstrained-e2e* ]]; then
+      if [[ "$FAILURE" == comparison ]]; then return 20; fi
+      printf '{}' >"$scenario_dir/unconstrained.json"
+      return 0
+    fi
     if [[ "$FAILURE" == worker && "$*" == *worker-diagnostic* ]]; then return 19; fi
     if [[ "$FAILURE" == v2 && "$*" == *VLLM_USE_V2_MODEL_RUNNER=1* ]]; then return 18; fi
     if [[ "$FAILURE" == all || ( "$FAILURE" == benchmark && "$beam_width" == 128 ) ]]; then return 17; fi
     printf '{}' >"$scenario_dir/raw-result.json"
   elif [[ "$*" == *generate_summary.py* ]]; then
+    printf '%s\n' "$*" >>"$TEST_ROOT/summary-calls"
+    if [[ "$FAILURE" == mismatch && "$*" == *--unconstrained-result* ]]; then return 21; fi
     if [[ "$FAILURE" == summary && "$beam_width" == 128 ]]; then echo 'missing --git-subject' >&2; return 2; fi
     printf '{}' >"$scenario_dir/vllm-gr-summary.json"
   fi
@@ -180,3 +187,17 @@ def test_pinned_retry_retains_snapshot_when_branch_advances(tmp_path):
     pinned = run_section(tmp_path / "pinned", "source_moved", "128:1024:2", "v2", "a" * 40)
     assert pinned.returncode == 0, pinned.stdout + pinned.stderr
     assert len(list((tmp_path / "pinned/dashboard").rglob("vllm-gr-summary.json"))) == 1
+
+@pytest.mark.parametrize("failure", ["none", "comparison", "mismatch"])
+def test_unconstrained_e2e_keeps_one_summary_per_scenario(tmp_path, monkeypatch, failure):
+    monkeypatch.setenv("UNCONSTRAINED_E2E", "1")
+    result = run_section(tmp_path, failure, "128:128 1024:4096:4:customer", "v2")
+    assert result.returncode == int(failure != "none"), result.stdout + result.stderr
+    assert len(list((tmp_path / "dashboard").rglob("vllm-gr-summary.json"))) == 2
+    calls = (tmp_path / "docker-calls").read_text().splitlines()
+    comparisons = [call for call in calls if "--unconstrained-e2e" in call]
+    assert len(comparisons) == 2
+    assert all("--diagnostic-prompts 0" in call for call in comparisons)
+    assert "--dynamic-beam-widths 256,512,1024" in comparisons[1]
+    summaries = (tmp_path / "summary-calls").read_text()
+    assert summaries.count("--unconstrained-result") == (0 if failure == "comparison" else 2)

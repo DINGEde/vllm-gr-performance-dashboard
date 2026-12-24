@@ -290,6 +290,26 @@ source_unchanged() {
   if [[ -n "${SOURCE_SHA:-}" ]]; then return 0; fi
   [[ "$(git -C "$project_dir" rev-parse "$remote_ref")" == "$git_sha" ]]
 }
+run_offline_sample() {
+  docker exec -w "$container_project_dir" "${timing_env[@]}" \
+    -e NPY_DISABLE_CPU_FEATURES="$numpy_disabled_cpu_features" \
+    -e VLLM_USE_V2_MODEL_RUNNER="$use_v2" \
+    -e HF_ENDPOINT="$hf_endpoint" -e HF_HUB_DISABLE_XET=1 \
+    -e LD_LIBRARY_PATH=/usr/local/cuda-13.0/compat:/usr/local/nvidia/lib64:/usr/local/cuda/lib64 \
+    "$container" python3 "$container_script_dir/run_offline_benchmark.py" \
+    --output "$container_scenario_dir/$1" \
+    --data-dir "$container_data_dir" \
+    --model "$model_id" \
+    --num-prompts "$num_prompts" \
+    --warmup-requests "$warmup_requests" \
+    --diagnostic-prompts "$2" "${workload_args[@]}" "${@:3}"
+}
+generate_formal_summary() {
+  docker exec -w "$runtime_project_dir" -e PYTHONPATH="$runtime_project_dir" \
+    -e VLLM_GR_LIGHTWEIGHT_TIMING=0 \
+    -e LD_LIBRARY_PATH=/usr/local/cuda-13.0/compat:/usr/local/nvidia/lib64:/usr/local/cuda/lib64 \
+    "$container" "${summary_args[@]}" "$@"
+}
 scenario_index=0
 scenario_count=$(( ${#scenario_specs[@]} * ${#model_runners[@]} ))
 for spec in "${scenario_specs[@]}"; do
@@ -352,18 +372,7 @@ for spec in "${scenario_specs[@]}"; do
   offline_started=1
   # Formal samples are always probe-free, even if legacy callers pass 1.
   timing_env=(-e PYTHONPATH="$runtime_project_dir" -e VLLM_GR_LIGHTWEIGHT_TIMING=0 -e VLLM_GR_LIGHTWEIGHT_TIMING_DIR= -e VLLM_GR_PREFILL_GRAPH_KV_BOUND="$prefill_graph_kv_bound" ${scenario_prefill_env[@]+"${scenario_prefill_env[@]}"})
-  if docker exec -w "$container_project_dir" "${timing_env[@]}" \
-    -e NPY_DISABLE_CPU_FEATURES="$numpy_disabled_cpu_features" \
-    -e VLLM_USE_V2_MODEL_RUNNER="$use_v2" \
-    -e HF_ENDPOINT="$hf_endpoint" -e HF_HUB_DISABLE_XET=1 \
-    -e LD_LIBRARY_PATH=/usr/local/cuda-13.0/compat:/usr/local/nvidia/lib64:/usr/local/cuda/lib64 \
-    "$container" python3 "$container_script_dir/run_offline_benchmark.py" \
-    --output "$container_scenario_dir/raw-result.json" \
-    --data-dir "$container_data_dir" \
-    --model "$model_id" \
-    --num-prompts "$num_prompts" \
-    --warmup-requests "$warmup_requests" \
-    --diagnostic-prompts "$diagnostic_prompts" "${workload_args[@]}" \
+  if run_offline_sample raw-result.json "$diagnostic_prompts" \
     >"$scenario_dir/benchmark.log" 2>&1; then
     benchmark_exit=0
   else
@@ -381,6 +390,26 @@ for spec in "${scenario_specs[@]}"; do
     failed_count=$((failed_count + 1))
     echo "[$scenario_index/$scenario_count] FAILED benchmark (exit=$benchmark_exit); see $scenario_dir/benchmark.log; continuing" >&2
     continue
+  fi
+
+  comparison_args=()
+  if [[ "${UNCONSTRAINED_E2E:-0}" == 1 ]]; then
+    offline_started=1
+    if run_offline_sample unconstrained.json 0 --unconstrained-e2e \
+        >"$scenario_dir/unconstrained.log" 2>&1 && [[ -s "$scenario_dir/unconstrained.json" ]]; then
+      comparison_args=(--unconstrained-result "$container_scenario_dir/unconstrained.json")
+      record_status unconstrained_success 0
+    else
+      record_status unconstrained_failed 1
+      failed_count=$((failed_count + 1))
+      echo "Unconstrained E2E failed for $scenario_id; keeping constrained results" >&2
+    fi
+    offline_started=0
+    if ! source_unchanged; then
+      record_status source_changed 2
+      failed_count=$((failed_count + 1))
+      continue
+    fi
   fi
 
   summary_args=(
@@ -404,13 +433,15 @@ for spec in "${scenario_specs[@]}"; do
     --container-image "$image"
   )
   if [[ -n "$image_digest" ]]; then summary_args+=(--container-digest "$image_digest"); fi
-  if docker exec -w "$runtime_project_dir" -e PYTHONPATH="$runtime_project_dir" \
-    -e VLLM_GR_LIGHTWEIGHT_TIMING=0 \
-    -e LD_LIBRARY_PATH=/usr/local/cuda-13.0/compat:/usr/local/nvidia/lib64:/usr/local/cuda/lib64 \
-    "$container" "${summary_args[@]}" >"$scenario_dir/summary.log" 2>&1; then
+  if generate_formal_summary "${comparison_args[@]}" >"$scenario_dir/summary.log" 2>&1; then
     summary_exit=0
   else
     summary_exit=$?
+    if (( ${#comparison_args[@]} )) && generate_formal_summary >>"$scenario_dir/summary.log" 2>&1; then
+      record_status comparison_summary_failed "$summary_exit"
+      failed_count=$((failed_count + 1))
+      summary_exit=0
+    fi
   fi
   if (( summary_exit != 0 )) || [[ ! -s "$scenario_dir/vllm-gr-summary.json" ]]; then
     if (( summary_exit == 0 )); then summary_exit=1; fi

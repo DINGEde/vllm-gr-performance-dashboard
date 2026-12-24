@@ -251,6 +251,21 @@ memory, and driver with the device used by the benchmark. Then follow the
 [dashboard hardware and timeline settings](../../README.md#running-on-different-hardware-or-a-different-timeline)
 to check release grouping and both date cutoffs.
 
+### Optional unconstrained E2E comparison
+
+Set `UNCONSTRAINED_E2E=1` in the host's `benchmark.env` for CUDA builds
+supporting `gr.constraint_mode=none`. Each successful scenario gets a second
+process with the same source, prompt selection, warmup, batch, beam schedule
+and graph settings. It resets the prefix cache before each batch and immediately
+repeats that batch. It skips stage and worker timing. Budget for an extra
+engine startup per scenario when choosing the cron schedule.
+
+The comparison lives in `unconstrained.json`. The summary checks the prompt
+digest and batch count before including `results.latency_ms.e2el_unconstrained`
+and `e2el_hit_unconstrained`. The dashboard overlays these on the corresponding
+E2E trends. A failed comparison process leaves the original measurements
+available for publication and makes the matrix exit nonzero.
+
 ### Schedule time zone
 
 The runner computes `run_date` using `TZ=Asia/Shanghai` (`daily_runner.sh:63`), and summaries use the same day boundary. Date buckets therefore stay consistent across hosts. `CRON_SCHEDULE` uses the host's local time zone. If the host uses a different zone, choose a time near 03:30 Beijing time to keep sampling times aligned with the historical series.
