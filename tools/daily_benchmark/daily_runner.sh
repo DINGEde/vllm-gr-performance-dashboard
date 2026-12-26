@@ -184,7 +184,7 @@ if [[ "$max_concurrency" != 1 ]]; then
 fi
 matrix_id="daily-offline-matrix-${run_date}-${git_short}-c1${run_suffix}"
 matrix_dir="$project_dir/results/daily/$matrix_id"
-if [[ "$dry_run" != 1 && -f "$matrix_dir/dataset-verification.json" ]]; then
+if [[ -d "$matrix_dir/source" || -f "$matrix_dir/dataset-verification.json" ]]; then
   # Preserve previous attempts, including raw data and failures, on same-day reruns.
   run_suffix="${run_suffix}-$(date +%H%M%S)-$$"
   matrix_id="daily-offline-matrix-${run_date}-${git_short}-c1${run_suffix}"
@@ -265,6 +265,25 @@ for spec in "${scenario_specs[@]}"; do
   fi
 done
 
+image="$(docker inspect -f '{{.Config.Image}}' "$container")"
+python3 "$script_dir/prepare_native_source.py" --repo "$project_dir" --sha "$git_sha" --output "$matrix_dir/source"
+runtime_project_dir="$container_matrix_dir/source"
+# Use the exact runtime contract from the pinned snapshot, including for dry runs.
+echo "Checking vLLM runtime: container=$container image=$image sha=$git_sha"
+if ! docker exec -w "$runtime_project_dir" -e PYTHONPATH="$runtime_project_dir" \
+    -e PYTHONDONTWRITEBYTECODE=1 "$container" python3 -c '
+from pathlib import Path
+from vllm_gr.platforms import compat
+if not Path(compat.__file__).resolve().is_relative_to(Path.cwd()):
+    raise RuntimeError(f"Expected snapshot compatibility check, got {compat.__file__}")
+print(compat.check_vllm_runtime())
+' >"$matrix_dir/runtime-check.log" 2>&1; then
+  cat "$matrix_dir/runtime-check.log" >&2
+  echo "Runtime preflight failed for $container at $git_sha. Check the image before retrying. No scenarios started." >&2
+  exit 2
+fi
+cat "$matrix_dir/runtime-check.log"
+
 docker exec "$container" python3 "$container_script_dir/download_onerec_dataset.py" \
   --data-dir "$container_data_dir" --tasks video --verify-only >"$matrix_dir/dataset-verification.json"
 
@@ -273,9 +292,6 @@ if [[ "$dry_run" == 1 ]]; then
   exit 0
 fi
 
-image="$(docker inspect -f '{{.Config.Image}}' "$container")"
-python3 "$script_dir/prepare_native_source.py" --repo "$project_dir" --sha "$git_sha" --output "$matrix_dir/source"
-runtime_project_dir="$container_matrix_dir/source"
 image_digest="$(docker image inspect -f '{{index .RepoDigests 0}}' "$image" 2>/dev/null || true)"
 summary_paths=()
 failed_count=0

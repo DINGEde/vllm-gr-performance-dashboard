@@ -90,6 +90,10 @@ python tools/daily_benchmark/generate_summary.py ... --dataset-kind synthetic-sm
 **Entry points**
 
 - `preflight.sh` checks the environment, configuration, dataset, and GPU without starting the model. Run it first.
+  Both preflight and normal runs call the pinned checkout's `check_vllm_runtime()`
+  inside the configured container before dataset verification. A version mismatch
+  stops the matrix before the first scenario. Check `runtime-check.log` in the
+  matrix directory and select an image compatible with that commit.
 - `sync_scripts.sh` is the cron entry point. It runs `pull --ff-only` in the dashboard checkout, copies the toolkit to the runner with `rsync`, and executes `daily_runner.sh`.
 - `daily_runner.sh` runs the formal matrix, summarizes results, and publishes them when configured.
 - `install_cron.sh` installs or removes the scheduled job. Repeated installation leaves one job.

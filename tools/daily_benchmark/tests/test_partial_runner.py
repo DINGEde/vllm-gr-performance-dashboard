@@ -51,9 +51,20 @@ prefill_graph_max_bucket=8192
 prefill_graph_bucket_step=128
 host_name=L20
 push_dashboard=1
+dry_run=0
+if [[ "$FAILURE" == dry_* ]]; then dry_run=1; fi
 python3() { mkdir -p "$matrix_dir/source"; }
 docker() {
   if [[ "$1" == inspect || "$1" == image ]]; then echo fake; return 0; fi
+  if [[ "$*" == *compat.check_vllm_runtime* ]]; then
+    [[ "$*" == *"PYTHONPATH=$matrix_dir/source"* ]] || return 33
+    if [[ "$FAILURE" == *incompatible ]]; then
+      echo "Unsupported vllm version: found 0.36.0rc0, required 0.36.0." >&2
+      return 1
+    fi
+    echo "runtime compatible"
+    return 0
+  fi
   if [[ "$*" == *run_offline_benchmark.py* ]]; then
     printf '%s\n' "$*" >>"$TEST_ROOT/docker-calls"
     if [[ "$*" == *--unconstrained-e2e* ]]; then
@@ -201,3 +212,19 @@ def test_unconstrained_e2e_keeps_one_summary_per_scenario(tmp_path, monkeypatch,
     assert "--dynamic-beam-widths 256,512,1024" in comparisons[1]
     summaries = (tmp_path / "summary-calls").read_text()
     assert summaries.count("--unconstrained-result") == (0 if failure == "comparison" else 2)
+
+
+@pytest.mark.parametrize("mode", ["incompatible", "dry_incompatible", "dry_compatible"])
+def test_runtime_preflight_before_benchmarks(tmp_path, mode):
+    result = run_section(tmp_path, mode, "128:1024", "v2")
+    if mode.endswith("incompatible"):
+        assert result.returncode == 2
+        assert "found 0.36.0rc0, required 0.36.0" in result.stderr
+        assert "No scenarios started" in result.stderr
+        assert not (tmp_path / "matrix/dataset-verification.json").exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert "runtime compatible" in result.stdout
+        assert "preflight OK" in result.stdout
+    assert not (tmp_path / "docker-calls").exists()
+    assert not (tmp_path / "git-calls").exists()
