@@ -135,9 +135,29 @@ def make_mirror(tmp_path):
     requirements.mkdir()
     (requirements / "npu.txt").write_bytes(b"-r cpu.txt\n")
     (requirements / "cpu.txt").write_bytes(b"-r common.txt\n")
+    (repo / "docker").mkdir()
+    (repo / "docker/Dockerfile.npu.ci").write_bytes(b"FROM base\n")
     installed = commit("requirements/common.txt", "packaging>=1\n")
     git(tmp_path, "clone", "--bare", "-q", "gr", "mirror.git")
     return installed, commit
+
+
+def test_ci_dockerfile_is_informational_only(tmp_path):
+    installed, commit = make_mirror(tmp_path)
+    recipe = "docker/Dockerfile.npu.ci"
+    target = commit(recipe, "FROM updated\n")
+    output = launch(tmp_path, "check", INSTALLED=installed)
+    assert f"INFO: {recipe} changed" in output
+    assert f"PASS check: GR {target}" in output
+
+    commit("requirements/common.txt", "packaging>=9999\n")
+    output = launch(tmp_path, "check", INSTALLED=installed, success=False)
+    assert "packaging>=9999: installed" in output
+
+    constraints = "docker/ascend/runtime-constraints.txt"
+    commit(constraints, "torch==9999\n")
+    output = launch(tmp_path, "check", INSTALLED=installed, success=False)
+    assert f"Native build inputs need review:\n{constraints}" in output
 
 
 def test_check_tracks_main_pins_source_and_blocks_drift(tmp_path):

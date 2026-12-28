@@ -43,8 +43,11 @@ All modes fetch GR into `refs/remotes/origin/main`. Set `GR_BENCH_SHA` to a
 full 40-character commit reachable from that ref for a manual rerun.
 Leave it unset in cron. The launcher checks the selected source against
 `/opt/ascend-build/gr.manual.revision` and verifies the requirements chain
-from `npu.txt` through `cpu.txt` to `common.txt` in `/opt/venv`. An unreviewed
-native build change or a dependency mismatch stops the run before publication.
+from `npu.txt` through `cpu.txt` to `common.txt` in `/opt/venv`. Changes to
+`docker/Dockerfile.npu.ci` are logged for information only. All modes reuse the
+installed image, so a passing check does not guarantee parity with a fresh CI build.
+An unreviewed change to a protected input (such as runtime constraints or the
+xLLM binding) or a dependency mismatch stops the run before publication.
 Review the diff and update the installation as needed before retrying.
 
 For measurements, the launcher extracts the selected Git archive into a

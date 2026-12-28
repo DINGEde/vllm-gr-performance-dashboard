@@ -113,8 +113,8 @@ git_subject="$(git -C "$PROJECT_DIR" log -1 --format=%s "$git_sha")"
 git_branch=native-ascend
 log "Installed environment GR $installed_sha"
 log "Selected benchmark GR $git_sha ($revision)"
-# Compare the installed and requested Git objects, including modes. Only the
-# reviewed packaging transitions below are exempt. Never execute target setup.py.
+# Compare the installed and requested Git objects, including modes.
+# Never execute target setup.py or rebuild the running container here.
 collect_requirements() {
   python3 - "$PROJECT_DIR" "$installed_sha" "$git_sha" <<'PY'
 import json
@@ -125,8 +125,9 @@ repo, installed, target = sys.argv[1:]
 def git(*args):
     return subprocess.check_output(["git", "-C", repo, *args])
 
+ci_recipe = "docker/Dockerfile.npu.ci"
 protected = (
-    "docker/Dockerfile.npu.ci", "docker/ascend/runtime-constraints.txt",
+    "docker/ascend/runtime-constraints.txt",
     "docker/ascend/xllm-ops-info.patch", "tools/npu/build_xllm_binding.py",
     "tools/packaging/apply_gr_cli_patch.py", "docs/cli/patches", "requirements/npu.txt",
 )
@@ -151,10 +152,13 @@ reviewed = {
     },
 }
 changes = git("diff", "--no-renames", "--raw", "-z", "--no-abbrev", installed, target,
-              "--", *protected, *reviewed).split(b"\0")
+              "--", ci_recipe, *protected, *reviewed).split(b"\0")
 blocked = []
 for meta, name in zip(changes[::2], changes[1::2]):
     path = name.decode("utf-8")
+    if path == ci_recipe:
+        print(f"INFO: {path} changed; continuing with the installed image.", file=sys.stderr)
+        continue
     old_mode, new_mode, before, after, status = meta.decode("ascii").split()
     reason = reviewed.get(path, {}).get((before, after))
     if reason and status == "M" and old_mode == ":100644" and new_mode == "100644":
@@ -247,7 +251,7 @@ for file in vllm_gr/platforms/npu/{model_runner,beam_runner,acl_graph}.py vllm_g
   git -C "$PROJECT_DIR" cat-file -e "$git_sha:$file" || die "check GR native API: $file"
 done
 if [[ "$mode" == check ]]; then
-  log "PASS check: GR $git_sha, native build inputs unchanged or reviewed, NPU requirements satisfied. No card used or data published."
+  log "PASS check: GR $git_sha, protected inputs unchanged or reviewed, NPU requirements satisfied. No card used or data published."
   exit 0
 fi
 mkdir -p "$RESULTS_DIR"
