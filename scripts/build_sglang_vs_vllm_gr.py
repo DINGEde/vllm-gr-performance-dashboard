@@ -14,12 +14,13 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_vllm_gr_dashboard import (  # noqa: E402
     PERCENTILES,
-    SGLANG_SUMMARY_NAME,
     validate_sglang_summary,
 )
 
 SCHEMA_VERSION = "sglang-vs-vllmgr.comparison.v1"
 VLLM_GR_UNCONSTRAINED_NAME = "vllm-gr-unconstrained-e2e.json"
+SGLANG_UNCONSTRAINED_NAME = "sglang-unconstrained-e2e.json"
+SGLANG_UNCONSTRAINED_SCHEMA_VERSION = "sglang-unconstrained-e2e.v1"
 VLLM_GR_UNCONSTRAINED_SCHEMA_VERSION = "vllm-gr.onerec.unconstrained.e2e.v1"
 OUTPUT_JSON_NAME = "sglang-vs-vllm-gr-data.json"
 OUTPUT_PAGE_NAME = "sglang-vs-vllm-gr.md"
@@ -38,41 +39,46 @@ def load_json(path: Path) -> dict[str, Any]:
 def discover_sglang(source: Path) -> dict[tuple[str, str], dict[str, Any]]:
     """Index sglang summaries by (run date, scenario key)."""
     sglang: dict[tuple[str, str], dict[str, Any]] = {}
-    for path in sorted(source.rglob(SGLANG_SUMMARY_NAME)):
+    for path in sorted(source.rglob(SGLANG_UNCONSTRAINED_NAME)):
         data = load_json(path)
-        try:
-            validate_sglang_summary(data)
-        except ValueError as exc:
-            raise ValueError(f"{path}: {exc}") from exc
-        scenario = data["scenario"]
-        key = (data["run"]["date"], scenario["key"])
-        latency = data["results"]["latency_ms"]
-        runtime = data["environment"].get("runtime", {})
-        metrics = {
-            "miss": {p: float(latency["e2el"][p]) for p in PERCENTILES},
-            "hit": {p: float(latency["e2el_hit"][p]) for p in PERCENTILES},
-        }
-        for stage_metric in STAGE_METRICS:
-            distribution = latency.get(stage_metric)
-            if isinstance(distribution, dict):
-                metrics[stage_metric] = {p: float(distribution[p]) for p in PERCENTILES}
-        entry = {
-            "metrics": metrics,
-            "engine": {
-                "version": runtime.get("sglang_version"),
-                "torch": runtime.get("torch_version"),
-                "hardware": data["environment"].get("hardware"),
-                "revision": (data.get("model") or {}).get("revision"),
-            },
-            "sort": (
-                int(scenario.get("n") or 0),
-                int(scenario.get("input_tokens_target") or 0),
-                int(scenario.get("batch_size") or 1),
-            ),
-            "started_at": data["run"]["started_at"],
-        }
-        if key not in sglang or entry["started_at"] > sglang[key]["started_at"]:
-            sglang[key] = entry
+        if data.get("schema_version") != SGLANG_UNCONSTRAINED_SCHEMA_VERSION:
+            raise ValueError(
+                f"{path}: schema_version must be {SGLANG_UNCONSTRAINED_SCHEMA_VERSION!r}"
+            )
+        for summary in data.get("scenarios", []):
+            try:
+                validate_sglang_summary(summary)
+            except ValueError as exc:
+                raise ValueError(f"{path}: {exc}") from exc
+            scenario = summary["scenario"]
+            key = (summary["run"]["date"], scenario["key"])
+            latency = summary["results"]["latency_ms"]
+            runtime = summary["environment"].get("runtime", {})
+            metrics = {
+                "miss": {p: float(latency["e2el"][p]) for p in PERCENTILES},
+                "hit": {p: float(latency["e2el_hit"][p]) for p in PERCENTILES},
+            }
+            for stage_metric in STAGE_METRICS:
+                distribution = latency.get(stage_metric)
+                if isinstance(distribution, dict):
+                    metrics[stage_metric] = {p: float(distribution[p]) for p in PERCENTILES}
+            entry = {
+                "metrics": metrics,
+                "engine": {
+                    "version": runtime.get("sglang_version"),
+                    "torch": runtime.get("torch_version"),
+                    "hardware": summary["environment"].get("hardware"),
+                    "revision": (summary.get("model") or {}).get("revision"),
+                },
+                "sort": (
+                    int(scenario.get("n") or 0),
+                    int(scenario.get("input_tokens_target") or 0),
+                    int(scenario.get("batch_size") or 1),
+                ),
+                "started_at": summary["run"]["started_at"],
+            }
+            if key not in sglang or entry["started_at"] > sglang[key]["started_at"]:
+                sglang[key] = entry
     return sglang
 
 

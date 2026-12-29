@@ -30,12 +30,13 @@ vllm-gr daily summaries are named `vllm-gr-summary.json` and follow
 `schemas/vllm-gr-daily-summary.schema.json`. Synthetic and unqualified runs remain visible in the
 vllm-gr page and can be excluded with the qualified-only production-trend filter.
 
-sglang comparison summaries are named `sglang-summary.json` under
-`runs/sglang/L20/<date>/...` and carry `schema_version: "sglang.daily.v1"`. They cover the
+sglang comparison results live in one merged `sglang-unconstrained-e2e.json` per date under
+`runs/sglang/L20/<date>/` and carry `schema_version: "sglang-unconstrained-e2e.v1"`, with a
+`scenarios` array of per-scenario `sglang.daily.v1` summaries. They cover the
 unconstrained-beam E2E miss/hit metrics only (same base model weights, dataset sample and scenario
 matrix as the vllm-gr daily runs; no trie/constraint mask) and are built with
 `tools/sglang_benchmark/build_sglang_summary.py` from the runner's
-`step6-unconstrained-record.json` and `onerec-unconstrained-e2e.json`. The runner sets
+`unconstrained-main.json` and `unconstrained-b8.json`. The runner sets
 `SGLANG_ENABLE_BEAM_DECODE_GRAPH=1` so beam decode replays captured CUDA graphs.
 
 The unconstrained vllm-gr side of the comparison lives in

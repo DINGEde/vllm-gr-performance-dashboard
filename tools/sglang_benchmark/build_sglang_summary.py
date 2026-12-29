@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Build ``sglang.daily.v1`` summaries from the sglang OneRec unconstrained-beam E2E record.
+"""Build ``sglang.daily.v1`` summaries from the sglang OneRec unconstrained-beam E2E result.
 
-The sglang benchmark runs on the L20 host (container ``sglang-l20``) and emits
+The sglang benchmark runs on the L20 host (container ``sglang-l20``) and writes
+a self-contained ``sglang.onerec.e2e.unconstrained.v1`` artifact per matrix
+batch:
 
-* ``onerec-unconstrained-e2e.json``   - raw per-sample E2E measurements, and
-* ``step6-unconstrained-record.json`` - the checksummed provenance envelope around it.
+* ``unconstrained-main.json`` - the 57-scenario main matrix, and
+* ``unconstrained-b8.json``   - the two batch-8 scenarios.
 
 This tool turns those runner artifacts into the compact ``sglang.daily.v1``
-summaries committed under ``runs/sglang/L20/<date>/.../sglang-summary.json``.
-Every measurement is copied verbatim from the record; only the aggregate
+summaries committed as one merged ``sglang-unconstrained-e2e.json`` per date
+under ``runs/sglang/L20/<date>/``.
+Every measurement is copied verbatim from the E2E result; only the aggregate
 ``duration_seconds`` / ``throughput`` fields the summary schema requires are
 derived (from the measured group wall times).
 """
@@ -16,6 +19,7 @@ derived (from the measured group wall times).
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 from datetime import datetime, timedelta, timezone
@@ -23,13 +27,19 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = "sglang.daily.v1"
-SUMMARY_NAME = "sglang-summary.json"
+INPUT_SCHEMA_VERSION = "sglang.onerec.e2e.unconstrained.v1"
+UNCONSTRAINED_NAME = "sglang-unconstrained-e2e.json"
+UNCONSTRAINED_SCHEMA_VERSION = "sglang-unconstrained-e2e.v1"
 SGLANG_PIPELINE = "sglang-unconstrained-beam-v1"
 SGLANG_GRAPH_PIPELINE = "sglang-unconstrained-beam-graph-v1"
 SGLANG_STAGE_METRICS = ("prefill_miss", "prefill_hit", "prefill", "decode")
 PHASE_VERSION = "sglang-unconstrained-e2e-v1"
 GRAPH_PHASE_VERSION = "sglang-unconstrained-e2e-graph-v1"
 SHANGHAI = timezone(timedelta(hours=8))
+# The L20 runner always launches the benchmark with this env var so beam decode
+# replays captured CUDA graphs (see sglang-bench/scripts/run_unconstrained.sh).
+BEAM_DECODE_GRAPH = True
+SERVER_ENV = {"SGLANG_ENABLE_BEAM_DECODE_GRAPH": "1"}
 
 # Measured on the L20 host with ``docker inspect sglang-l20`` / ``nvidia-smi`` on
 # 2026-12-16. Override with --environment-json when the runner moves.
@@ -89,6 +99,24 @@ def load_json(path: Path) -> dict[str, Any]:
     return data
 
 
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def artifact(path: Path, name: str) -> dict[str, Any]:
+    return {
+        "name": name,
+        "path": str(path),
+        "sha256": file_sha256(path),
+        "bytes": path.stat().st_size,
+        "retention": "runner",
+    }
+
+
 def local_time(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(SHANGHAI)
 
@@ -141,22 +169,25 @@ def percentile_block(distribution: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_summary(
-    record: dict[str, Any],
-    artifact: dict[str, Any],
+    data: dict[str, Any],
     environment: dict[str, Any],
+    artifact_path: Path,
 ) -> list[tuple[str, dict[str, Any]]]:
-    model = record["model"]
-    protocol = record["protocol"]
-    dataset = record["dataset"]
+    if data.get("schema_version") != INPUT_SCHEMA_VERSION:
+        raise ValueError(
+            f"{artifact_path}: schema_version must be {INPUT_SCHEMA_VERSION!r}"
+        )
+    model = data["model"]
+    protocol = data["protocol"]
+    dataset = data["dataset"]
+    prompts = data.get("prompts") or {}
     sglang_version = model["sglang_version"]
     git_sha = sglang_git_sha(sglang_version)
-    server_env = protocol.get("server_env") or {}
-    beam_decode_graph = str(server_env.get("SGLANG_ENABLE_BEAM_DECODE_GRAPH", "")) == "1"
+    beam_decode_graph = BEAM_DECODE_GRAPH
     pipeline_version = SGLANG_GRAPH_PIPELINE if beam_decode_graph else SGLANG_PIPELINE
     phase_version = GRAPH_PHASE_VERSION if beam_decode_graph else PHASE_VERSION
-    raw_by_key = {scenario["key"]: scenario for scenario in artifact["scenarios"]}
 
-    started = local_time(record["bench_recorded_at"])
+    started = local_time(data["recorded_at"])
     date = started.date().isoformat()
     source = {
         "repository": "sglang",
@@ -181,37 +212,40 @@ def build_summary(
         "torch_version": model["torch_version"],
         "cuda_forward_compat": False,
     }
+    artifact_entry = artifact(artifact_path, artifact_path.stem)
     result: list[tuple[str, dict[str, Any]]] = []
-    for scenario in record["scenarios"]:
+    for scenario in data["scenarios"]:
         key = scenario["key"]
-        raw = raw_by_key[key]
         beam_width = scenario["beam_width"]
         input_tokens = scenario["input_length"]
         batch_size = scenario["batch_size"]
-        samples = raw["samples"]
+        samples = scenario["samples"]
         count = len(samples["e2el_ms"])
         max_new_tokens = int(scenario["max_new_tokens"])
         output_tokens = [max_new_tokens] * count
         input_tokens_list = list(samples["input_tokens"])
         completed = count
-        failed = int(raw["evidence"]["failed_groups"])
-        group_times = raw["group_times_ms"]
+        failed = int(scenario["evidence"]["failed_groups"])
+        group_times = scenario["group_times_ms"]
         duration_seconds = (sum(group_times["miss"]) + sum(group_times["hit"])) / 1000.0
         input_total = sum(input_tokens_list)
         output_total = sum(output_tokens)
-        scenario_finished = local_time(raw["recorded_at"])
+        scenario_finished = local_time(scenario["recorded_at"])
         scenario_started = scenario_finished - timedelta(
             seconds=float(scenario["wall_seconds"])
         )
+        metrics = scenario["metrics"]
         latency_ms = {
-            "e2el": percentile_block(scenario["e2e_ms"]["beam_miss"]),
-            "e2el_hit": percentile_block(scenario["e2e_ms"]["beam_hit"]),
+            "e2el": percentile_block(metrics["e2e_ms"]["beam_miss"]),
+            "e2el_hit": percentile_block(metrics["e2e_ms"]["beam_hit"]),
         }
-        stage_ms = scenario.get("stage_ms") or {}
+        stage_ms = metrics.get("stage_ms") or {}
         for stage_metric in SGLANG_STAGE_METRICS:
             distribution = stage_ms.get(stage_metric)
             if isinstance(distribution, dict):
                 latency_ms[stage_metric] = percentile_block(distribution)
+        scenario_dataset = copy.deepcopy(dataset)
+        scenario_dataset.setdefault("selection", {})["sample_count"] = count
         summary = {
             "schema_version": SCHEMA_VERSION,
             "run": {
@@ -228,7 +262,7 @@ def build_summary(
             "source": source,
             "environment": environment_block,
             "model": model_block,
-            "dataset": dataset,
+            "dataset": scenario_dataset,
             "scenario": {
                 "key": key,
                 "name": scenario_name(beam_width, input_tokens, batch_size),
@@ -259,7 +293,7 @@ def build_summary(
                     "temperature": 0,
                     "trie_constraint": False,
                     "beam_decode_graph": beam_decode_graph,
-                    "server_env": dict(server_env),
+                    "server_env": dict(SERVER_ENV),
                 },
                 "benchmark_args": {
                     "phase_definition": {"version": phase_version},
@@ -270,7 +304,7 @@ def build_summary(
                     "warmup_groups": int(protocol["warmup_groups"]),
                     "timing": protocol["timing"],
                 },
-                "evidence": raw["evidence"],
+                "evidence": scenario["evidence"],
             },
             "results": {
                 "requests": {"completed": completed, "failed": failed},
@@ -295,15 +329,7 @@ def build_summary(
                     "sample_id": list(samples["sample_id"]),
                 },
             },
-            "artifacts": [
-                {
-                    "name": "onerec-constrained-e2e",
-                    "path": record["artifact"]["path"],
-                    "sha256": record["artifact"]["sha256"],
-                    "bytes": record["artifact"]["bytes"],
-                    "retention": "runner",
-                }
-            ],
+            "artifacts": [artifact_entry],
             "protocol": {
                 "name": protocol["name"],
                 "constraint": protocol["constraint"],
@@ -312,18 +338,18 @@ def build_summary(
                 "timing": protocol["timing"],
                 "batch_grouping": protocol["batch_grouping"],
                 "warmup_groups": protocol["warmup_groups"],
-                "server_env": dict(server_env),
+                "server_env": dict(SERVER_ENV),
                 "prompts": {
-                    "manifest_schema": record["prompts"]["manifest_schema"],
-                    "sample_parquet": record["prompts"]["sample_parquet"],
-                    "sample_parquet_sha256": record["prompts"]["sample_parquet_sha256"],
-                    "template": record["prompts"]["template"],
-                    "enable_thinking": record["prompts"]["enable_thinking"],
-                    "input_tokens_observed": record["prompts"]["input_tokens_observed"],
-                    "engine_prompt_tokens": record["prompts"]["engine_prompt_tokens"],
-                    "engine_prompt_suffix_token": record["prompts"][
+                    "manifest_schema": prompts.get("manifest_schema"),
+                    "sample_parquet": prompts.get("sample_parquet"),
+                    "sample_parquet_sha256": prompts.get("sample_parquet_sha256"),
+                    "template": prompts.get("template"),
+                    "enable_thinking": prompts.get("enable_thinking"),
+                    "input_tokens_observed": prompts.get("input_tokens_observed"),
+                    "engine_prompt_tokens": prompts.get("engine_prompt_tokens"),
+                    "engine_prompt_suffix_token": prompts.get(
                         "engine_prompt_suffix_token"
-                    ],
+                    ),
                 },
             },
         }
@@ -333,36 +359,51 @@ def build_summary(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--record", type=Path, required=True)
-    parser.add_argument("--artifact", type=Path, required=True)
+    parser.add_argument(
+        "--input",
+        type=Path,
+        action="append",
+        required=True,
+        help="sglang.onerec.e2e.unconstrained.v1 result (repeatable; e.g. main)",
+    )
+    parser.add_argument(
+        "--input-b8",
+        type=Path,
+        action="append",
+        default=[],
+        help="optional sglang.onerec.e2e.unconstrained.v1 b8 result (repeatable)",
+    )
     parser.add_argument("--output", type=Path, default=Path("runs/sglang"))
     parser.add_argument("--environment-json", type=Path, default=None)
     args = parser.parse_args()
 
-    record = load_json(args.record)
-    artifact = load_json(args.artifact)
-    digest = hashlib.sha256(args.artifact.read_bytes()).hexdigest()
-    if digest != record["artifact"]["sha256"]:
-        raise ValueError(
-            f"{args.artifact}: sha256 {digest} does not match record artifact sha "
-            f"{record['artifact']['sha256']}"
-        )
     environment = dict(DEFAULT_ENVIRONMENT)
     if args.environment_json is not None:
         environment.update(load_json(args.environment_json))
 
+    inputs = list(args.input) + list(args.input_b8)
+    by_date: dict[str, list[dict[str, Any]]] = {}
+    for input_path in inputs:
+        data = load_json(input_path)
+        for key, summary in build_summary(data, environment, input_path):
+            by_date.setdefault(summary["run"]["date"], []).append(summary)
+
     written = 0
-    for key, summary in build_summary(record, artifact, environment):
-        date = summary["run"]["date"]
-        folder = args.output / "L20" / date / summary["run"]["id"]
+    for date, summaries in sorted(by_date.items()):
+        folder = args.output / "L20" / date
         folder.mkdir(parents=True, exist_ok=True)
-        path = folder / SUMMARY_NAME
+        path = folder / UNCONSTRAINED_NAME
+        document = {
+            "schema_version": UNCONSTRAINED_SCHEMA_VERSION,
+            "run_date": date,
+            "scenarios": summaries,
+        }
         path.write_text(
-            json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
-        written += 1
-        print(f"{key}: {path}")
+        written += len(summaries)
+        print(f"{date}: {path} ({len(summaries)} scenarios)")
     print(f"wrote {written} sglang summaries under {args.output}")
 
 
