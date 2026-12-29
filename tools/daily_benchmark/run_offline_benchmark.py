@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import hashlib
 import inspect
 import json
@@ -256,6 +257,25 @@ def measure_request_canonical(
             len(output.sequences) * int(params.max_tokens) for output in outputs
         ),
     }
+
+
+def warmup_canonical(
+    llm: Any,
+    beam_call: Callable[..., list[Any]],
+    groups: list[list[list[int]]],
+    params: Any,
+) -> None:
+    """Warm both sides of each miss/hit pair before taking samples."""
+    if not groups:
+        return
+    for group in groups:
+        if not llm.reset_prefix_cache():
+            raise RuntimeError("prefix cache reset failed during warmup")
+        measure_request_canonical(beam_call, group, params)
+        measure_request_canonical(beam_call, group, params)
+
+    # Reclaim cycles from lazy compilation before a timed call can trigger GC.
+    gc.collect(0)
 
 
 def _measure_request_diagnostic_legacy(
@@ -1334,14 +1354,7 @@ def main() -> int:
             for start in range(0, args.num_prompts, args.batch_size)
         ]
 
-        for group in groups[: args.warmup_requests]:
-            if not llm.reset_prefix_cache():
-                raise RuntimeError("prefix cache reset failed during warmup")
-            # Warm both members of the exact protocol used by canonical
-            # sampling. Hit-only graph and constraint paths may initialize
-            # lazily and must not first appear in a measured request.
-            measure_request_canonical(beam_call, group, params)
-            measure_request_canonical(beam_call, group, params)
+        warmup_canonical(llm, beam_call, groups[: args.warmup_requests], params)
 
         measured_requests = requests[: args.num_prompts]
         for index, group in enumerate(groups, start=1):
