@@ -73,6 +73,18 @@ git -C "$DASHBOARD" add runs/sglang runs/vllm-gr-unconstrained docs
 if ! git -C "$DASHBOARD" diff --cached --quiet; then
   git -C "$DASHBOARD" commit -m "Add sglang VS vllm-gr comparison for $RUN_DATE"
 fi
-git -C "$DASHBOARD" push
+
+# Re-sync with origin/main after committing so a concurrent remote update
+# (e.g. the daily matrix bot) does not reject the push; retry on a push race.
+for attempt in 1 2 3; do
+  git -C "$DASHBOARD" pull --rebase origin main
+  if git -C "$DASHBOARD" push; then
+    break
+  fi
+  if [ "$attempt" = 3 ]; then
+    echo "failed to push after $attempt attempts" >&2
+    exit 1
+  fi
+done
 
 echo "sglang VS vllm-gr comparison for $RUN_DATE published"
