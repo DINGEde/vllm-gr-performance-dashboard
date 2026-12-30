@@ -30,23 +30,21 @@ vllm-gr daily summaries are named `vllm-gr-summary.json` and follow
 `schemas/vllm-gr-daily-summary.schema.json`. Synthetic and unqualified runs remain visible in the
 vllm-gr page and can be excluded with the qualified-only production-trend filter.
 
-sglang comparison results live in one merged `sglang-unconstrained-e2e.json` per date under
+sglang results live in one merged `sglang-unconstrained-e2e.json` per date under
 `runs/sglang/L20/<date>/` and carry `schema_version: "sglang-unconstrained-e2e.v1"`, with a
 `scenarios` array of per-scenario `sglang.daily.v1` summaries. They cover the
-unconstrained-beam E2E miss/hit metrics only (same base model weights, dataset sample and scenario
+unconstrained-beam E2E miss/hit metrics (same base model weights, dataset sample and scenario
 matrix as the vllm-gr daily runs; no trie/constraint mask) and are built with
 `tools/sglang_benchmark/build_sglang_summary.py` from the runner's
-`unconstrained-main.json` and `unconstrained-b8.json`. The runner sets
+`unconstrained-main.json` (legacy `unconstrained-b8.json` is optional). The runner sets
 `SGLANG_ENABLE_BEAM_DECODE_GRAPH=1` so beam decode replays captured CUDA graphs.
 
-The unconstrained vllm-gr side of the comparison lives in
-`runs/vllm-gr-unconstrained/L20/<date>/vllm-gr-unconstrained-e2e.json` and carries
-`schema_version: "vllm-gr.onerec.unconstrained.e2e.v1"`, with one entry per scenario holding
-`metrics.e2e_ms.beam_miss` and `metrics.e2e_ms.beam_hit`. `scripts/build_sglang_vs_vllm_gr.py`
-pairs both engines on (date, scenario key) and writes the `sglang VS vllm-gr` page
-(`docs/sglang-vs-vllm-gr.md`, `docs/sglang-vs-vllm-gr-data.json`): a per-statistic mean Δ% summary
-and the full percentile comparison of the shared scenarios. The comparison data stays out of the
-vllm-gr GPU page payload, Model Runner picker, run history and stage diagnostics.
+`scripts/build_sglang_vs_vllm_gr.py` writes the `sglang Performance` page
+(`docs/sglang-vs-vllm-gr.md`, `docs/sglang-vs-vllm-gr-data.json`): a per-date table of sglang
+offline E2E miss/hit latency (plus stage metrics when the historical summary collected them) for
+every sglang scenario. `scripts/build_vllm_gr_dashboard.py` also loads those sglang summaries
+into the vllm-gr GPU page payload (`sglang_runs`), and the GPU page overlays sglang unconstrained
+E2E miss/hit lines (green) on the two E2E core trend charts across all sglang dates.
 
 ## Deploy your own copy
 

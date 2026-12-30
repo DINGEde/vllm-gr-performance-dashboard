@@ -147,37 +147,6 @@ def make_sglang_summary() -> dict:
     }
 
 
-def make_vllm_gr_artifact() -> dict:
-    return {
-        "schema_version": "vllm-gr.onerec.unconstrained.e2e.v1",
-        "run_date": "2026-12-21",
-        "recorded_at": "2026-12-21T00:00:00+08:00",
-        "model": {
-            "path": "/root/.cache/huggingface/onerec-1.7b",
-            "revision": "cc4d0b5b7294ecf75e40be1c77fa6b7d284bb84b",
-            "vllm_version": "0.36.0",
-            "torch_version": "2.14.0+cu130",
-            "cuda_device": "NVIDIA L20",
-        },
-        "prompts_dir": "/vllm-gr-bench/prompts",
-        "scenarios": [
-            {
-                "key": "bw128-in1024",
-                "beam_width": 128,
-                "input_length": 1024,
-                "batch_size": 1,
-                "recorded_at": "2026-12-21T00:00:00+08:00",
-                "metrics": {
-                    "e2e_ms": {
-                        "beam_miss": _distribution(20.0),
-                        "beam_hit": _distribution(15.0),
-                    }
-                },
-            }
-        ],
-    }
-
-
 def load_sglang() -> dict:
     return make_sglang_summary()
 
@@ -249,9 +218,9 @@ def test_discover_runs_ignores_sglang(tmp_path) -> None:
 
 
 @pytest.mark.cpu_test
-def test_compare_builder_pairs_shared_scenarios(tmp_path) -> None:
+def test_sglang_dashboard_builder_lists_sglang_scenarios(tmp_path) -> None:
     builder = load_compare_builder()
-    sglang_dir = tmp_path / "runs" / "sglang"
+    sglang_dir = tmp_path / "runs" / "sglang" / "L20" / "2026-12-21"
     sglang_dir.mkdir(parents=True)
     summary = load_sglang()
     merged_sglang = {
@@ -262,31 +231,24 @@ def test_compare_builder_pairs_shared_scenarios(tmp_path) -> None:
     (sglang_dir / "sglang-unconstrained-e2e.json").write_text(
         json.dumps(merged_sglang), encoding="utf-8"
     )
-    vllm_dir = tmp_path / "runs" / "vllm-gr-unconstrained"
-    vllm_dir.mkdir(parents=True)
-    (vllm_dir / "vllm-gr-unconstrained-e2e.json").write_text(
-        json.dumps(make_vllm_gr_artifact()), encoding="utf-8"
-    )
 
-    sglang = builder.discover_sglang(tmp_path / "runs")
-    vllm_gr = builder.discover_vllm_gr(tmp_path / "runs")
-    payload = builder.build_payload(sglang, vllm_gr)
-    assert payload["schema_version"] == "sglang-vs-vllmgr.comparison.v1"
+    payload = builder.build_payload(builder.discover_sglang(tmp_path / "runs"))
+    assert payload["schema_version"] == "sglang.daily-dashboard.v1"
     assert payload["dates"] == ["2026-12-21"]
     day = payload["days"]["2026-12-21"]
     entry = [item for item in day["scenarios"] if item["key"] == "bw128-in1024"][0]
-    assert entry["miss"]["mean"]["sglang"] > 0 and entry["miss"]["mean"]["vllm_gr"] > 0
-    assert entry["hit"]["mean"]["delta_pct"] < 0
+    assert entry["miss"]["mean"] == pytest.approx(60.0)
+    assert entry["hit"]["mean"] == pytest.approx(30.0)
     assert set(entry["miss"]) == {"mean", "p50", "p90", "p95", "p99"}
     assert (entry["beam"], entry["batch"], entry["input"]) == (128, 1, 1024)
-    assert day["engines"]["sglang"]["revision"] == "cc4d0b5b7294ecf75e40be1c77fa6b7d284bb84b"
-    assert day["engines"]["vllm_gr"]["revision"] == "cc4d0b5b7294ecf75e40be1c77fa6b7d284bb84b"
+    assert day["engine"]["revision"] == "cc4d0b5b7294ecf75e40be1c77fa6b7d284bb84b"
+    assert day["metrics"] == ["miss", "hit"]
     assert "summary" not in day
+    assert not any("vllm" in key.lower() for item in day["scenarios"] for key in item)
     markdown = builder.dashboard_markdown(True)
     assert "sglang-vs-statistic" in markdown
-    assert "<h2>E2E miss</h2>" in markdown and "<h2>E2E hit</h2>" in markdown
-    assert "sglang-vs-miss-scenarios-toggle" in markdown
-    assert "sglang-vs-hit-scenarios-toggle" in markdown
+    assert "sglang-vs-table" in markdown
+    assert "<h2>Per-scenario latency</h2>" in markdown
 
 
 @pytest.mark.cpu_test
@@ -304,12 +266,12 @@ def test_sglang_stage_latency_metrics_are_validated() -> None:
 
 
 @pytest.mark.cpu_test
-def test_compare_builder_includes_stage_metrics(tmp_path) -> None:
+def test_sglang_dashboard_builder_includes_stage_metrics(tmp_path) -> None:
     builder = load_compare_builder()
     summary = deepcopy(load_sglang())
     for name in STAGE_METRICS:
         summary["results"]["latency_ms"][name] = _stage_distribution(5.0)
-    sglang_dir = tmp_path / "runs" / "sglang"
+    sglang_dir = tmp_path / "runs" / "sglang" / "L20" / "2026-12-21"
     sglang_dir.mkdir(parents=True)
     merged_sglang = {
         "schema_version": "sglang-unconstrained-e2e.v1",
@@ -320,30 +282,38 @@ def test_compare_builder_includes_stage_metrics(tmp_path) -> None:
         json.dumps(merged_sglang), encoding="utf-8"
     )
 
-    artifact = make_vllm_gr_artifact()
-    for scenario in artifact["scenarios"]:
-        scenario.setdefault("metrics", {})["stage_ms"] = {
-            name: _stage_distribution(4.0) for name in STAGE_METRICS
-        }
-    vllm_dir = tmp_path / "runs" / "vllm-gr-unconstrained"
-    vllm_dir.mkdir(parents=True)
-    (vllm_dir / "vllm-gr-unconstrained-e2e.json").write_text(
-        json.dumps(artifact), encoding="utf-8"
-    )
-
-    sglang = builder.discover_sglang(tmp_path / "runs")
-    vllm_gr = builder.discover_vllm_gr(tmp_path / "runs")
-    payload = builder.build_payload(sglang, vllm_gr)
+    payload = builder.build_payload(builder.discover_sglang(tmp_path / "runs"))
     day = payload["days"]["2026-12-21"]
     entry = [item for item in day["scenarios"] if item["key"] == "bw128-in1024"][0]
     for name in STAGE_METRICS:
-        cell = entry[name]["mean"]
-        assert cell["sglang"] == pytest.approx(5.0)
-        assert cell["vllm_gr"] == pytest.approx(4.0)
-        assert cell["delta_pct"] == pytest.approx(-20.0)
-    markdown = builder.dashboard_markdown(True)
-    assert "<h2>Prefill miss</h2>" in markdown
-    assert "<h2>Avg Prefill</h2>" in markdown
-    assert "<h2>Decode total (token 1+)</h2>" in markdown
-    for name in STAGE_METRICS:
-        assert f"sglang-vs-{name}-scenarios-toggle" in markdown
+        assert entry[name]["mean"] == pytest.approx(5.0)
+    assert day["metrics"] == ["miss", "hit", *STAGE_METRICS]
+
+
+@pytest.mark.cpu_test
+def test_gpu_payload_includes_sglang_overlay(tmp_path) -> None:
+    builder = load_builder()
+    sglang_dir = tmp_path / "runs" / "sglang" / "L20" / "2026-12-21"
+    sglang_dir.mkdir(parents=True)
+    summary = load_sglang()
+    merged_sglang = {
+        "schema_version": "sglang-unconstrained-e2e.v1",
+        "run_date": summary["run"]["date"],
+        "scenarios": [summary],
+    }
+    (sglang_dir / "sglang-unconstrained-e2e.json").write_text(
+        json.dumps(merged_sglang), encoding="utf-8"
+    )
+
+    records = builder.discover_sglang_runs(tmp_path / "runs")
+    assert len(records) == 1
+    record = records[0]
+    assert record["run"]["date"] == "2026-12-21"
+    assert record["scenario"]["key"] == "bw128-in1024"
+    assert record["results"]["latency_ms"]["e2el"]["mean"] == pytest.approx(60.0)
+    assert record["results"]["latency_ms"]["e2el_hit"]["mean"] == pytest.approx(30.0)
+    assert record["environment"]["runtime"]["sglang_version"].startswith("1.0.2.dev")
+
+    payload = builder.build_payload([], records)
+    assert payload["sglang_runs"] == records
+    assert builder.build_payload([])["sglang_runs"] == []

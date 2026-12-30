@@ -1,7 +1,16 @@
 (function () {
-  const METRICS = ["miss", "hit", "prefill_miss", "prefill_hit", "prefill", "decode"];
+  const METRIC_ORDER = ["miss", "hit", "prefill_miss", "prefill_hit", "prefill", "decode"];
+  const METRIC_LABELS = {
+    miss: "E2E miss",
+    hit: "E2E hit",
+    prefill_miss: "Prefill miss",
+    prefill_hit: "Prefill hit",
+    prefill: "Avg Prefill",
+    decode: "Decode total (token 1+)",
+  };
+
   // --------------------------------------------------- dashboard toggle ----
-  // Three-button dashboard switch rendered on this page too, so the comparison
+  // Three-button dashboard switch rendered on this page too, so the sglang
   // page is always reachable from the GPU / NPU dashboards' own switch.
   function siblingPageUrl(name) {
     const path = window.location.pathname;
@@ -50,98 +59,25 @@
     return numeric === null ? "N/A" : numeric.toFixed(1);
   }
 
-  function signedPct(value) {
-    const numeric = number(value);
-    if (numeric === null) return "N/A";
-    return `${numeric < 0 ? "\u2212" : "+"}${Math.abs(numeric).toFixed(1)}%`;
-  }
-
-  function range(minValue, maxValue) {
-    const lo = number(minValue);
-    const hi = number(maxValue);
-    if (lo === null || hi === null) return "N/A";
-    return `${signedPct(lo)} ~ ${signedPct(hi)}`;
-  }
-
-  function deltaClass(value) {
-    const numeric = number(value);
-    if (numeric === null) return "";
-    return numeric < 0 ? " is-faster" : " is-slower";
-  }
-
-  function groupedSummary(scenarios, metric, statistic) {
-    const groups = new Map();
-    for (const scenario of scenarios) {
-      const delta = number(scenario?.[metric]?.[statistic]?.delta_pct);
-      if (delta === null) continue;
-      const key = `${scenario.beam}:${scenario.batch}`;
-      if (!groups.has(key)) {
-        groups.set(key, { beam: scenario.beam, batch: scenario.batch, values: [] });
-      }
-      groups.get(key).values.push(delta);
-    }
-    return [...groups.values()]
-      .map((group) => ({
-        beam: group.beam,
-        batch: group.batch,
-        avg: group.values.reduce((sum, value) => sum + value, 0) / group.values.length,
-        min: Math.min(...group.values),
-        max: Math.max(...group.values),
-      }))
-      .sort((left, right) => left.beam - right.beam || left.batch - right.batch);
-  }
-
-  function renderSummary(root, scenarios, metric, statistic) {
-    const rows = groupedSummary(scenarios, metric, statistic);
-    if (!rows.length) {
+  function renderTable(root, scenarios, metrics, statistic, statisticLabel) {
+    if (!root) return;
+    if (!scenarios.length) {
       root.innerHTML = '<div class="vgr-empty">No values are available for this selection.</div>';
       return;
     }
-    const body = rows.map((row) => `<tr>
-        <th scope="row">${escapeHtml(row.beam)}</th>
-        <td>${escapeHtml(row.batch)}</td>
-        <td class="vgr-delta-cell${deltaClass(row.avg)}">${escapeHtml(signedPct(row.avg))}</td>
-        <td>${escapeHtml(range(row.min, row.max))}</td>
-      </tr>`).join("");
-    root.innerHTML = `<div class="vgr-breakdown-wrap"><table class="vgr-breakdown-table vgr-compare-summary-table">
-      <thead><tr><th scope="col">Beam</th><th scope="col">Batch</th><th scope="col">Mean &Delta;% (${escapeHtml(statistic.toUpperCase())})</th><th scope="col">Min ~ Max &Delta;% (${escapeHtml(statistic.toUpperCase())})</th></tr></thead>
-      <tbody>${body}</tbody>
-    </table></div>`;
-  }
-
-  function cell(entry) {
-    const value = entry || {};
-    const sglang = number(value.sglang);
-    const vllm = number(value.vllm_gr);
-    const delta = number(value.delta_pct);
-    if (sglang === null || vllm === null) return '<span class="vgr-na">N/A</span>';
-    return `${escapeHtml(ms(sglang))} <span class="vgr-compare-arrow">&rarr;</span> ${escapeHtml(ms(vllm))} <small class="vgr-delta${deltaClass(delta)}">(${escapeHtml(signedPct(delta))})</small>`;
-  }
-
-  function renderScenarios(root, scenarios, metric, statistics) {
+    const columns = METRIC_ORDER.filter((metric) => metrics.includes(metric));
     const header = [`<th scope="col">Scenario</th>`]
-      .concat(statistics.map((statistic) => `<th scope="col">${escapeHtml(statistic.toUpperCase())}</th>`))
+      .concat(columns.map((metric) => `<th scope="col">${escapeHtml(METRIC_LABELS[metric] || metric)} (ms)</th>`))
       .join("");
     const rows = scenarios.map((scenario) => {
       const cells = [`<th scope="row">${escapeHtml(scenario.key)}</th>`];
-      for (const statistic of statistics) {
-        cells.push(`<td>${cell(scenario?.[metric]?.[statistic])}</td>`);
+      for (const metric of columns) {
+        const value = number(scenario?.[metric]?.[statistic]);
+        cells.push(`<td>${value === null ? '<span class="vgr-na">N/A</span>' : escapeHtml(ms(value))}</td>`);
       }
       return `<tr>${cells.join("")}</tr>`;
     }).join("");
-    root.innerHTML = `<div class="vgr-breakdown-wrap"><table class="vgr-breakdown-table vgr-compare-table">
-      <thead><tr>${header}</tr></thead><tbody>${rows}</tbody>
-    </table></div>`;
-  }
-
-  function bindToggle(toggle, root) {
-    if (!toggle || !root) return;
-    toggle.addEventListener("click", () => {
-      const expanded = toggle.getAttribute("aria-expanded") === "true";
-      toggle.setAttribute("aria-expanded", String(!expanded));
-      root.hidden = expanded;
-      toggle.textContent = expanded ? "Show per-scenario table" : "Hide per-scenario table";
-    });
+    root.innerHTML = `<p class="vgr-breakdown-note">${escapeHtml(statisticLabel)} · milliseconds</p><div class="vgr-breakdown-wrap"><table class="vgr-breakdown-table vgr-compare-table"><thead><tr>${header}</tr></thead><tbody>${rows}</tbody></table></div>`;
   }
 
   function initDashboard(data) {
@@ -151,20 +87,13 @@
     const statisticSelect = document.getElementById("sglang-vs-statistic");
     const count = document.getElementById("sglang-vs-count");
     const status = document.getElementById("sglang-vs-status");
+    const table = document.getElementById("sglang-vs-table");
     const dates = Array.isArray(data.dates) ? data.dates : [];
     const statistics = Array.isArray(data.percentiles)
       ? data.percentiles
       : ["mean", "p50", "p90", "p95", "p99"];
-    const sections = {};
-    for (const metric of METRICS) {
-      sections[metric] = {
-        summary: document.getElementById(`sglang-vs-${metric}-summary`),
-        scenarios: document.getElementById(`sglang-vs-${metric}-scenarios`),
-        toggle: document.getElementById(`sglang-vs-${metric}-scenarios-toggle`),
-      };
-    }
     if (!dates.length) {
-      if (count) count.textContent = "No comparison dates";
+      if (count) count.textContent = "No sglang dates";
       return;
     }
     dateSelect.innerHTML = dates
@@ -175,31 +104,25 @@
       .map((statistic) => `<option value="${escapeHtml(statistic)}">${escapeHtml(statistic.toUpperCase())}</option>`)
       .join("");
     statisticSelect.value = statistics[0];
-    for (const metric of METRICS) {
-      bindToggle(sections[metric].toggle, sections[metric].scenarios);
-    }
 
     function render() {
       const day = data.days?.[dateSelect.value];
       if (!day) {
-        if (status) status.innerHTML = '<div class="vgr-empty">No comparison data for this date.</div>';
+        if (status) status.innerHTML = '<div class="vgr-empty">No sglang data for this date.</div>';
+        if (table) table.innerHTML = "";
         return;
       }
       const statistic = statisticSelect.value;
       const scenarios = day.scenarios || [];
-      const engines = day.engines || {};
-      const sglangVersion = engines.sglang?.version || "unknown";
-      const vllmVersion = engines.vllm_gr?.version || "unknown";
+      const metrics = Array.isArray(day.metrics) ? day.metrics : METRIC_ORDER;
+      const engine = day.engine || {};
       if (count) {
-        count.textContent = `${scenarios.length} shared scenario${scenarios.length === 1 ? "" : "s"}`;
+        count.textContent = `${scenarios.length} scenario${scenarios.length === 1 ? "" : "s"}`;
       }
       if (status) {
-        status.innerHTML = `<p class="vgr-compare-meta">${escapeHtml(day.date)} · sglang ${escapeHtml(sglangVersion)} · vllm-gr ${escapeHtml(vllmVersion)}</p>`;
+        status.innerHTML = `<p class="vgr-compare-meta">${escapeHtml(day.date)} · sglang ${escapeHtml(engine.version || "unknown")}${engine.hardware ? ` · ${escapeHtml(engine.hardware)}` : ""}</p>`;
       }
-      for (const metric of METRICS) {
-        renderSummary(sections[metric].summary, scenarios, metric, statistic);
-        renderScenarios(sections[metric].scenarios, scenarios, metric, statistics);
-      }
+      renderTable(table, scenarios, metrics, statistic, statisticSelect.selectedOptions[0]?.textContent || statistic);
     }
 
     dateSelect.addEventListener("change", render);

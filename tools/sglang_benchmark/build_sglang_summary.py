@@ -5,8 +5,8 @@ The sglang benchmark runs on the L20 host (container ``sglang-l20``) and writes
 a self-contained ``sglang.onerec.e2e.unconstrained.v1`` artifact per matrix
 batch:
 
-* ``unconstrained-main.json`` - the 57-scenario main matrix, and
-* ``unconstrained-b8.json``   - the two batch-8 scenarios.
+* ``unconstrained-main.json`` - the main matrix (33 dashboard-aligned scenarios), and
+* ``unconstrained-b8.json``   - optional legacy batch-8 scenarios.
 
 This tool turns those runner artifacts into the compact ``sglang.daily.v1``
 summaries committed as one merged ``sglang-unconstrained-e2e.json`` per date

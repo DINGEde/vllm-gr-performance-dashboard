@@ -13,6 +13,8 @@ SCHEMA_VERSION = "vllm-gr.daily.v1"
 SUMMARY_NAME = "vllm-gr-summary.json"
 SGLANG_SCHEMA_VERSION = "sglang.daily.v1"
 SGLANG_SUMMARY_NAME = "sglang-summary.json"
+SGLANG_UNCONSTRAINED_NAME = "sglang-unconstrained-e2e.json"
+SGLANG_UNCONSTRAINED_SCHEMA_VERSION = "sglang-unconstrained-e2e.v1"
 SGLANG_BACKEND = "sglang-offline"
 DISPLAY_START_DATE = "2026-09-01"
 LEGACY_PIPELINE = "legacy-beam-search"
@@ -535,6 +537,71 @@ def discover_runs(source: Path) -> list[dict[str, Any]]:
     return runs
 
 
+def sglang_run_record(summary: dict[str, Any]) -> dict[str, Any]:
+    """Trim one sglang summary to the fields the GPU-page overlay needs."""
+    run = summary["run"]
+    scenario = summary["scenario"]
+    latency = summary["results"]["latency_ms"]
+    return {
+        "run": {
+            "id": run["id"],
+            "date": run["date"],
+            "started_at": run["started_at"],
+        },
+        "scenario": {
+            "key": scenario["key"],
+            "name": scenario["name"],
+            "n": scenario["n"],
+            "batch_size": scenario.get("batch_size", 1),
+            "input_tokens_target": scenario["input_tokens_target"],
+            "pipeline_version": scenario["pipeline_version"],
+        },
+        "results": {
+            "latency_ms": {
+                "e2el": {percentile: latency["e2el"][percentile] for percentile in PERCENTILES},
+                "e2el_hit": {percentile: latency["e2el_hit"][percentile] for percentile in PERCENTILES},
+            }
+        },
+        "environment": {
+            "hardware": summary["environment"]["hardware"],
+            "runtime": {
+                "sglang_version": summary["environment"]["runtime"]["sglang_version"],
+            },
+        },
+        "source": {
+            "git_sha": summary["source"]["git_sha"],
+            "git_subject": summary["source"].get("git_subject"),
+        },
+    }
+
+
+def discover_sglang_runs(source: Path) -> list[dict[str, Any]]:
+    """Load the daily sglang unconstrained summaries for the GPU overlay."""
+    selected: dict[tuple[str, str], dict[str, Any]] = {}
+    for path in sorted(source.rglob(SGLANG_UNCONSTRAINED_NAME)):
+        data = load_json(path)
+        if data.get("schema_version") != SGLANG_UNCONSTRAINED_SCHEMA_VERSION:
+            raise ValueError(
+                f"{path}: schema_version must be {SGLANG_UNCONSTRAINED_SCHEMA_VERSION!r}"
+            )
+        for summary in data.get("scenarios", []):
+            try:
+                validate_sglang_summary(summary)
+            except ValueError as exc:
+                raise ValueError(f"{path}: {exc}") from exc
+            if summary["environment"].get("hardware") != "L20":
+                continue
+            key = (summary["run"]["date"], summary["scenario"]["key"])
+            previous = selected.get(key)
+            if previous is None or summary["run"]["started_at"] > previous["run"]["started_at"]:
+                selected[key] = summary
+    records = [sglang_run_record(item) for item in selected.values()]
+    records.sort(
+        key=lambda item: (item["run"]["date"], item["run"]["started_at"], item["scenario"]["key"])
+    )
+    return records
+
+
 def active_diagnostic_metric_keys(summaries: list[dict[str, Any]]) -> set[str]:
     """Diagnostic stage keys still produced by the newest daily snapshot.
 
@@ -555,7 +622,10 @@ def active_diagnostic_metric_keys(summaries: list[dict[str, Any]]) -> set[str]:
     return keys
 
 
-def build_payload(runs: list[dict[str, Any]]) -> dict[str, Any]:
+def build_payload(
+    runs: list[dict[str, Any]],
+    sglang_runs: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     summaries = [item["summary"] for item in runs]
     # Only vllm-gr summaries carry the diagnostic sample and runtime version
     # that the vllm-gr-only payload fields are derived from.
@@ -603,6 +673,7 @@ def build_payload(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "schema_version": "vllm-gr.dashboard.v1",
         "generated_from": SUMMARY_NAME,
         "runs": summaries,
+        "sglang_runs": sglang_runs or [],
         "gpu": "L20",
         "phase_version": active_version,
         # Batch size joins the sort key so a batched row lands after its
@@ -670,7 +741,7 @@ def dashboard_markdown(has_runs: bool) -> str:
             '    <div id="vgr-miss-hit-breakdown" aria-live="polite"></div>',
             "  </section>",
             '  <section class="vgr-section">',
-            '    <div class="vgr-section-head"><div><p class="vgr-kicker">Established metrics</p><h2 id="vgr-core-trends-title">Core performance history</h2></div><p>Blue dashed lines show unconstrained E2E. Other E2E lines show constrained runs by release. Purple diamonds identify vLLM 0.34 and orange diamonds identify newer releases. Dotted segments mark a measurement-version change.</p></div>',
+            '    <div class="vgr-section-head"><div><p class="vgr-kicker">Established metrics</p><h2 id="vgr-core-trends-title">Core performance history</h2></div><p>Blue dashed lines show vllm-gr unconstrained E2E; green lines show sglang unconstrained E2E. Other E2E lines show vllm-gr constrained runs by release. Purple diamonds identify vLLM 0.34 and orange diamonds identify newer releases. Dotted segments mark a measurement-version change.</p></div>',
             '    <div class="vgr-trend-grid" id="vgr-core-trend-grid" aria-live="polite"></div>',
             "  </section>",
             '  <section class="vgr-section">',
@@ -693,7 +764,8 @@ def dashboard_markdown(has_runs: bool) -> str:
 
 def write_dashboard(source: Path, output: Path) -> None:
     runs = discover_runs(source)
-    payload = build_payload(runs)
+    sglang_runs = discover_sglang_runs(source)
+    payload = build_payload(runs, sglang_runs)
     output.mkdir(parents=True, exist_ok=True)
     (output / "vllm-gr-dashboard-data.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",

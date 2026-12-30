@@ -108,6 +108,11 @@
     return typeof version === "string" ? version.trim() : "";
   }
 
+  function sglangRuntimeVersion(run) {
+    const version = run.environment?.runtime?.sglang_version;
+    return typeof version === "string" ? version.trim() : "";
+  }
+
   function dashboardRelease(run) {
     const match = /^0\.(\d+)(?:[.+-]|$)/.exec(vllmRuntimeVersion(run));
     return run.environment?.hardware === "L20" && match && Number(match[1]) >= 34
@@ -257,7 +262,7 @@
     return { min, max };
   }
 
-  function lineChart(runs, metric, percentile, meta) {
+  function lineChart(runs, metric, percentile, meta, sglangRuns = []) {
     const points = runs
       .filter(trendSampleIsComparable)
       .flatMap((run) => {
@@ -269,12 +274,20 @@
         return samples;
       })
       .filter((point) => point.value !== null);
+    if (meta.measurement === "canonical" && ["e2el", "e2el_hit"].includes(metric)) {
+      for (const sg of sglangRuns) {
+        const value = number(sg.results?.latency_ms?.[metric]?.[percentile]);
+        if (value !== null) points.push({ run: sg, value, sglang: true });
+      }
+    }
     if (!points.length) return '<div class="vgr-empty">No values are available for this selection.</div>';
 
     const width = 1040;
-    const comparing = points.some((point) => point.unconstrained);
+    const comparing = points.some((point) => point.unconstrained || point.sglang);
     const modeLabel = (point) => point.unconstrained ? "Unconstrained" : "Constrained";
-    const seriesLabel = (point) => trendSeriesLabel(point.run) + (comparing ? " · " + modeLabel(point) : "");
+    const seriesLabel = (point) => point.sglang
+      ? "sglang"
+      : trendSeriesLabel(point.run) + (comparing ? " · " + modeLabel(point) : "");
     const height = comparing ? 394 : 360;
     const left = 72;
     const right = 28;
@@ -307,7 +320,8 @@
       grid.push(`<text x="${left - 12}" y="${yy + 4}" text-anchor="end" class="vgr-axis-label">${escapeHtml(fmt(value))}</text>`);
     }
     const hasLegacyPipeline = points.some(({ run }) => dashboardRelease(run) === "historical" && pipelineVersion(run) === LEGACY_PIPELINE);
-    function seriesStyle({ run, unconstrained }) {
+    function seriesStyle({ run, unconstrained, sglang }) {
+      if (sglang) return " is-sglang";
       if (unconstrained) return " is-unconstrained";
       const release = dashboardRelease(run);
       if (release !== "historical") return release === "0.34" ? " is-vllm-034" : " is-current-release";
@@ -316,17 +330,20 @@
     function seriesOrder(run) {
       return Number(dashboardRelease(run).split(".")[1]) || 0;
     }
+    function pointOrder(point) {
+      return point.sglang ? 1000 : seriesOrder(point.run);
+    }
 
     const grouped = new Map();
     const legendSeries = new Map();
     for (const point of points) {
-      const versions = JSON.stringify([dashboardRelease(point.run), pipelineKey(point.run), !!point.unconstrained]);
+      const versions = JSON.stringify([!!point.sglang, dashboardRelease(point.run), pipelineKey(point.run), !!point.unconstrained]);
       const key = JSON.stringify([versions, scenarioKey(point.run)]);
       if (!grouped.has(key)) grouped.set(key, []);
       grouped.get(key).push(point);
       legendSeries.set(versions, point);
     }
-    const series = [...grouped.values()].sort(([first], [second]) => seriesOrder(first.run) - seriesOrder(second.run));
+    const series = [...grouped.values()].sort(([first], [second]) => pointOrder(first) - pointOrder(second));
     const segments = series.map((seriesPoints) => {
       seriesPoints.sort((a, b) => a.run.run.date.localeCompare(b.run.run.date));
       return seriesPoints.slice(1).map((point, index) => {
@@ -341,11 +358,16 @@
     const marks = series.map((seriesPoints) => seriesPoints.map((point) => {
       const xx = x(point.run.run.date);
       const yy = y(point.value);
-      const release = dashboardRelease(point.run) !== "historical";
-      const version = vllmRuntimeVersion(point.run);
-      const versionLabel = version ? `vLLM ${version}` : "Version unrecorded";
-      const title = [point.run.run.date, point.run.scenario.name, versionLabel,
-        pipelineLabel(point.run), comparing && modeLabel(point), sourceLabel(point.run), metricSeriesVersion(point.run, meta.measurement), `${fmt(point.value)} ${meta.unit}`].filter(Boolean).join(" · ");
+      const release = !point.sglang && dashboardRelease(point.run) !== "historical";
+      const version = point.sglang ? sglangRuntimeVersion(point.run) : vllmRuntimeVersion(point.run);
+      const versionLabel = point.sglang
+        ? (version ? `sglang ${version}` : "sglang")
+        : (version ? `vLLM ${version}` : "Version unrecorded");
+      const titleParts = point.sglang
+        ? [point.run.run.date, point.run.scenario.name, versionLabel, `${fmt(point.value)} ${meta.unit}`]
+        : [point.run.run.date, point.run.scenario.name, versionLabel,
+          pipelineLabel(point.run), comparing && modeLabel(point), sourceLabel(point.run), metricSeriesVersion(point.run, meta.measurement), `${fmt(point.value)} ${meta.unit}`];
+      const title = titleParts.filter(Boolean).join(" · ");
       const marker = release && !point.unconstrained
         ? `<polygon points="${xx},${yy - 9} ${xx + 9},${yy} ${xx},${yy + 9} ${xx - 9},${yy}"><title>${escapeHtml(title)}</title></polygon>`
         : `<circle cx="${xx}" cy="${yy}" r="5"><title>${escapeHtml(title)}</title></circle>`;
@@ -355,7 +377,7 @@
       return `<g class="vgr-point${seriesStyle(point)}">${marker}${valueLabel}</g>`;
     }).join("")).join("");
     const xLabels = labelIndexes.map((index) => `<text x="${x(dates[index])}" y="${top + plotH + 30}" text-anchor="middle" class="vgr-axis-label">${escapeHtml(dates[index].slice(5))}</text>`).join("");
-    const legend = [...legendSeries.values()].sort((a, b) => seriesOrder(a.run) - seriesOrder(b.run))
+    const legend = [...legendSeries.values()].sort((a, b) => pointOrder(a) - pointOrder(b))
       .map((point, index) => {
         const column = comparing ? index % 2 : index;
         const row = comparing ? Math.floor(index / 2) : 0;
@@ -364,11 +386,11 @@
     return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(meta.label)} ${escapeHtml(percentile)} daily trend"><text x="18" y="${top + plotH / 2}" transform="rotate(-90 18 ${top + plotH / 2})" text-anchor="middle" class="vgr-axis-title">${escapeHtml(meta.label)} (${escapeHtml(meta.unit)})</text>${grid.join("")}${segments}${marks}${xLabels}${legend}<text x="${left + plotW / 2}" y="${height - 4}" text-anchor="middle" class="vgr-axis-title">Run date</text></svg>`;
   }
 
-  function renderTrendGrid(root, runs, percentile, metrics) {
+  function renderTrendGrid(root, runs, percentile, metrics, sglangRuns = []) {
     root.innerHTML = metrics.map((meta) => `
       <article class="vgr-trend-card">
         <div class="vgr-trend-card-head"><strong>${escapeHtml(meta.label)}</strong><span>${escapeHtml(meta.measurement || "canonical")} · ${escapeHtml(percentile.toUpperCase())}</span></div>
-        <div class="vgr-chart">${lineChart(runs, meta.key, percentile, meta)}</div>
+        <div class="vgr-chart">${lineChart(runs, meta.key, percentile, meta, sglangRuns)}</div>
       </article>
     `).join("");
   }
@@ -1042,6 +1064,9 @@
     function refresh() {
       const runs = filteredRuns();
       const trendRuns = runs;
+      const sglangRuns = (data.sglang_runs || []).filter(
+        (run) => scenarioSelect.value === "all" || scenarioKey(run) === scenarioSelect.value
+      );
       const selected = selectedRun(runs);
       if (selected) selectedId = selected.run.id;
       const percentile = percentileSelect.value;
@@ -1051,7 +1076,7 @@
       coreTrendsTitle.textContent = `${data.core_metrics.length} core metric trends · ${statLabel}`;
       diagnosticTrendsTitle.textContent = `${diagnosticMetrics.length} compute and diagnostic trends · ${statLabel}`;
       missHitTitle.textContent = `Prefill and Decode Miss/Hit breakdown · ${statLabel}`;
-      renderTrendGrid(coreTrendGrid, trendRuns, percentile, data.core_metrics);
+      renderTrendGrid(coreTrendGrid, trendRuns, percentile, data.core_metrics, sglangRuns);
       renderTrendGrid(diagnosticTrendGrid, trendRuns, percentile, diagnosticMetrics);
       renderMissHitBreakdown(missHitBreakdown, selected, percentile);
       renderLatest(latest, selected);
