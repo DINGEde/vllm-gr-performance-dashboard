@@ -36,6 +36,12 @@ done
   exit 2
 }
 
+current_branch="$(git -C "$DASHBOARD" branch --show-current)"
+if [[ "$current_branch" != "main" ]]; then
+  echo "dashboard checkout must be on branch main (currently: $current_branch); refusing to publish" >&2
+  exit 2
+fi
+
 # The runners archive the day's artifacts under results/<Shanghai date>/.
 SGLANG_DAY="$SGLANG_RESULTS/$RUN_DATE"
 VLLM_GR_DAY="$VLLM_GR_RESULTS/$RUN_DATE"
@@ -51,7 +57,7 @@ if [[ -n "$(git -C "$DASHBOARD" status --porcelain)" ]]; then
   echo "dashboard working tree is dirty; refusing to publish" >&2
   exit 2
 fi
-git -C "$DASHBOARD" pull --ff-only
+git -C "$DASHBOARD" pull --ff-only origin main
 
 python3 "$DASHBOARD/tools/sglang_benchmark/build_sglang_summary.py" \
   --input "$SGLANG_MAIN" --input-b8 "$SGLANG_B8" --output "$DASHBOARD/runs/sglang"
