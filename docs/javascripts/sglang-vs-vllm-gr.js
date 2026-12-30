@@ -1,13 +1,14 @@
 (function () {
-  const METRIC_ORDER = ["miss", "hit", "prefill_miss", "prefill_hit", "prefill", "decode"];
+  const METRIC_ORDER = ["miss", "hit"];
   const METRIC_LABELS = {
     miss: "E2E miss",
     hit: "E2E hit",
-    prefill_miss: "Prefill miss",
-    prefill_hit: "Prefill hit",
-    prefill: "Avg Prefill",
-    decode: "Decode total (token 1+)",
   };
+  const DIMENSIONS = [
+    { key: "beam", label: "Beam" },
+    { key: "input", label: "Input" },
+    { key: "batch", label: "Batch" },
+  ];
 
   // --------------------------------------------------- dashboard toggle ----
   // Three-button dashboard switch rendered on this page too, so the sglang
@@ -56,7 +57,7 @@
 
   function ms(value) {
     const numeric = number(value);
-    return numeric === null ? "N/A" : numeric.toFixed(1);
+    return numeric === null ? "N/A" : numeric.toFixed(2);
   }
 
   function renderTable(root, scenarios, metrics, statistic, statisticLabel) {
@@ -80,6 +81,31 @@
     root.innerHTML = `<p class="vgr-breakdown-note">${escapeHtml(statisticLabel)} · milliseconds</p><div class="vgr-breakdown-wrap"><table class="vgr-breakdown-table vgr-compare-table"><thead><tr>${header}</tr></thead><tbody>${rows}</tbody></table></div>`;
   }
 
+  function dimensionValues(scenarios, key) {
+    return [...new Set(scenarios.map((scenario) => scenario[key]))]
+      .filter((value) => value !== undefined && value !== null)
+      .sort((a, b) => a - b);
+  }
+
+  function renderFilters(root, scenarios) {
+    if (!root) return;
+    root.innerHTML = DIMENSIONS.map(({ key, label }) => {
+      const options = dimensionValues(scenarios, key)
+        .map((value) => `<label class="sglang-filter-option"><input type="checkbox" data-dim="${key}" value="${escapeHtml(value)}" checked><span>${escapeHtml(value)}</span></label>`)
+        .join("");
+      return `<div class="sglang-filter-group"><span class="sglang-filter-label">${escapeHtml(label)}</span>${options}</div>`;
+    }).join("");
+  }
+
+  function checkedValues(root, key) {
+    if (!root) return null;
+    const values = new Set();
+    root.querySelectorAll(`input[type="checkbox"][data-dim="${key}"]`).forEach((input) => {
+      if (input.checked) values.add(input.value);
+    });
+    return values;
+  }
+
   function initDashboard(data) {
     const root = document.getElementById("sglang-vs-vllm-gr-dashboard");
     if (!root) return;
@@ -87,6 +113,7 @@
     const statisticSelect = document.getElementById("sglang-vs-statistic");
     const count = document.getElementById("sglang-vs-count");
     const status = document.getElementById("sglang-vs-status");
+    const filters = document.getElementById("sglang-vs-filters");
     const table = document.getElementById("sglang-vs-table");
     const dates = Array.isArray(data.dates) ? data.dates : [];
     const statistics = Array.isArray(data.percentiles)
@@ -104,29 +131,53 @@
       .map((statistic) => `<option value="${escapeHtml(statistic)}">${escapeHtml(statistic.toUpperCase())}</option>`)
       .join("");
     statisticSelect.value = statistics[0];
+    let filterDate = null;
+
+    function applyFilters() {
+      const day = data.days?.[dateSelect.value];
+      if (!day) return;
+      const scenarios = day.scenarios || [];
+      const selected = {};
+      for (const { key } of DIMENSIONS) selected[key] = checkedValues(filters, key);
+      const filtered = scenarios.filter((scenario) =>
+        DIMENSIONS.every(({ key }) => !selected[key] || selected[key].has(String(scenario[key])))
+      );
+      const statistic = statisticSelect.value;
+      const metrics = Array.isArray(day.metrics) ? day.metrics : METRIC_ORDER;
+      if (count) {
+        count.textContent = `${filtered.length} / ${scenarios.length} scenario${scenarios.length === 1 ? "" : "s"}`;
+      }
+      renderTable(table, filtered, metrics, statistic, statisticSelect.selectedOptions[0]?.textContent || statistic);
+    }
 
     function render() {
       const day = data.days?.[dateSelect.value];
       if (!day) {
         if (status) status.innerHTML = '<div class="vgr-empty">No sglang data for this date.</div>';
+        if (filters) filters.innerHTML = "";
         if (table) table.innerHTML = "";
+        if (count) count.textContent = "";
         return;
       }
-      const statistic = statisticSelect.value;
       const scenarios = day.scenarios || [];
-      const metrics = Array.isArray(day.metrics) ? day.metrics : METRIC_ORDER;
       const engine = day.engine || {};
-      if (count) {
-        count.textContent = `${scenarios.length} scenario${scenarios.length === 1 ? "" : "s"}`;
-      }
       if (status) {
         status.innerHTML = `<p class="vgr-compare-meta">${escapeHtml(day.date)} · sglang ${escapeHtml(engine.version || "unknown")}${engine.hardware ? ` · ${escapeHtml(engine.hardware)}` : ""}</p>`;
       }
-      renderTable(table, scenarios, metrics, statistic, statisticSelect.selectedOptions[0]?.textContent || statistic);
+      if (filterDate !== day.date) {
+        filterDate = day.date;
+        renderFilters(filters, scenarios);
+      }
+      applyFilters();
     }
 
+    if (filters) {
+      filters.addEventListener("change", (event) => {
+        if (event.target && event.target.matches && event.target.matches('input[type="checkbox"]')) applyFilters();
+      });
+    }
     dateSelect.addEventListener("change", render);
-    statisticSelect.addEventListener("change", render);
+    statisticSelect.addEventListener("change", applyFilters);
     render();
   }
 

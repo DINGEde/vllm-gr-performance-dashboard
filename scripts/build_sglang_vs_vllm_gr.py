@@ -23,7 +23,6 @@ SGLANG_UNCONSTRAINED_SCHEMA_VERSION = "sglang-unconstrained-e2e.v1"
 OUTPUT_JSON_NAME = "sglang-vs-vllm-gr-data.json"
 OUTPUT_PAGE_NAME = "sglang-vs-vllm-gr.md"
 E2E_METRICS = ("miss", "hit")
-STAGE_METRICS = ("prefill_miss", "prefill_hit", "prefill", "decode")
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -55,10 +54,6 @@ def discover_sglang(source: Path) -> dict[tuple[str, str], dict[str, Any]]:
                 "miss": {p: float(latency["e2el"][p]) for p in PERCENTILES},
                 "hit": {p: float(latency["e2el_hit"][p]) for p in PERCENTILES},
             }
-            for stage_metric in STAGE_METRICS:
-                distribution = latency.get(stage_metric)
-                if isinstance(distribution, dict):
-                    metrics[stage_metric] = {p: float(distribution[p]) for p in PERCENTILES}
             entry = {
                 "metrics": metrics,
                 "engine": {
@@ -94,14 +89,10 @@ def build_day(date: str, entries: dict[str, dict[str, Any]]) -> dict[str, Any]:
         ordered.append((value["sort"], entry, value["engine"]))
     ordered.sort(key=lambda item: item[0])
     scenarios = [entry for _, entry, _ in ordered]
-    metrics = list(E2E_METRICS)
-    for metric_label in STAGE_METRICS:
-        if any(metric_label in entry for entry in scenarios):
-            metrics.append(metric_label)
     return {
         "date": date,
         "engine": ordered[0][2] if ordered else {},
-        "metrics": metrics,
+        "metrics": list(E2E_METRICS),
         "scenarios": scenarios,
     }
 
@@ -153,13 +144,14 @@ def dashboard_markdown(has_data: bool) -> str:
             '    <p class="vgr-count" id="sglang-vs-count"></p>',
             "  </div>",
             '  <div id="sglang-vs-status"></div>',
+            '  <div id="sglang-vs-filters" class="sglang-filter-bar" aria-live="polite"></div>',
             '  <section class="vgr-section">',
             '    <div class="vgr-section-head"><div><p class="vgr-kicker">Latency</p><h2>Per-scenario latency</h2></div><p>sglang offline E2E miss/hit latencies in milliseconds for the selected statistic.</p></div>',
             '    <div id="sglang-vs-table" aria-live="polite"></div>',
             "  </section>",
             '  <section class="vgr-section"><div class="vgr-section-head"><div><p class="vgr-kicker">Methodology</p><h2>Metric definitions</h2></div><p>How to read the values.</p></div><div class="vgr-methodology">'
             "<p><strong>sglang</strong>: unconstrained beam search through <code>sglang.Engine.generate</code> (run with <code>SGLANG_ENABLE_BEAM_DECODE_GRAPH=1</code>), timed as <code>flush_cache &#8594; timed beam miss &#8594; untimed plain seed &#8594; timed beam hit</code> with one outer monotonic clock and a final CUDA fence.</p>"
-            "<p><strong>E2E miss</strong>: cold-cache beam latency. <strong>E2E hit</strong>: warm-cache beam latency for the identical prompt. <strong>Stage latencies</strong> (prefill/decode, when present) are diagnostic-only CUDA-event intervals.</p>"
+            "<p><strong>E2E miss</strong>: cold-cache beam latency. <strong>E2E hit</strong>: warm-cache beam latency for the identical prompt.</p>"
             "</div></section>",
             "</div>",
             "",

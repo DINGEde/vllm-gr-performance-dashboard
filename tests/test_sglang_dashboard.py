@@ -247,6 +247,7 @@ def test_sglang_dashboard_builder_lists_sglang_scenarios(tmp_path) -> None:
     assert not any("vllm" in key.lower() for item in day["scenarios"] for key in item)
     markdown = builder.dashboard_markdown(True)
     assert "sglang-vs-statistic" in markdown
+    assert "sglang-vs-filters" in markdown
     assert "sglang-vs-table" in markdown
     assert "<h2>Per-scenario latency</h2>" in markdown
 
@@ -266,7 +267,7 @@ def test_sglang_stage_latency_metrics_are_validated() -> None:
 
 
 @pytest.mark.cpu_test
-def test_sglang_dashboard_builder_includes_stage_metrics(tmp_path) -> None:
+def test_sglang_dashboard_builder_ignores_stage_metrics(tmp_path) -> None:
     builder = load_compare_builder()
     summary = deepcopy(load_sglang())
     for name in STAGE_METRICS:
@@ -285,9 +286,11 @@ def test_sglang_dashboard_builder_includes_stage_metrics(tmp_path) -> None:
     payload = builder.build_payload(builder.discover_sglang(tmp_path / "runs"))
     day = payload["days"]["2026-12-21"]
     entry = [item for item in day["scenarios"] if item["key"] == "bw128-in1024"][0]
+    assert day["metrics"] == ["miss", "hit"]
     for name in STAGE_METRICS:
-        assert entry[name]["mean"] == pytest.approx(5.0)
-    assert day["metrics"] == ["miss", "hit", *STAGE_METRICS]
+        assert name not in entry
+    assert entry["miss"]["mean"] == pytest.approx(60.0)
+    assert entry["hit"]["mean"] == pytest.approx(30.0)
 
 
 @pytest.mark.cpu_test
