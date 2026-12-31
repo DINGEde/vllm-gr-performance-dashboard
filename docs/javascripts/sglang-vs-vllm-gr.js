@@ -60,6 +60,20 @@
     return numeric === null ? "N/A" : numeric.toFixed(2);
   }
 
+  function deltaCell(sglangValue, vllmgrValue) {
+    const s = number(sglangValue);
+    const v = number(vllmgrValue);
+    if (s === null || v === null) {
+      return '<td class="vgr-delta-cell"><span class="vgr-na">N/A</span></td>';
+    }
+    const delta = s - v;
+    const pct = v !== 0 ? (delta / v) * 100 : null;
+    const cls = delta < 0 ? "is-faster" : delta > 0 ? "is-slower" : "";
+    const sign = delta > 0 ? "+" : "";
+    const title = pct === null ? "" : ` title="${escapeHtml(sign + pct.toFixed(1))}%"`;
+    return `<td class="vgr-delta-cell ${cls}"${title}>${escapeHtml(sign + ms(delta))}</td>`;
+  }
+
   function renderTable(root, scenarios, metrics, statistic, statisticLabel) {
     if (!root) return;
     if (!scenarios.length) {
@@ -68,17 +82,29 @@
     }
     const columns = METRIC_ORDER.filter((metric) => metrics.includes(metric));
     const header = [`<th scope="col">Scenario</th>`]
-      .concat(columns.map((metric) => `<th scope="col">${escapeHtml(METRIC_LABELS[metric] || metric)} (ms)</th>`))
+      .concat(
+        columns.flatMap((metric) => {
+          const label = escapeHtml(METRIC_LABELS[metric] || metric);
+          return [
+            `<th scope="col">sglang ${label} (ms)</th>`,
+            `<th scope="col">vllm-gr ${label} (ms)</th>`,
+            `<th scope="col">Δ ${label} (ms)</th>`,
+          ];
+        })
+      )
       .join("");
     const rows = scenarios.map((scenario) => {
       const cells = [`<th scope="row">${escapeHtml(scenario.key)}</th>`];
       for (const metric of columns) {
-        const value = number(scenario?.[metric]?.[statistic]);
-        cells.push(`<td>${value === null ? '<span class="vgr-na">N/A</span>' : escapeHtml(ms(value))}</td>`);
+        const sglangValue = number(scenario?.[metric]?.[statistic]);
+        const vllmgrValue = number(scenario?.vllmgr?.[metric]?.[statistic]);
+        cells.push(`<td>${sglangValue === null ? '<span class="vgr-na">N/A</span>' : escapeHtml(ms(sglangValue))}</td>`);
+        cells.push(`<td>${vllmgrValue === null ? '<span class="vgr-na">N/A</span>' : escapeHtml(ms(vllmgrValue))}</td>`);
+        cells.push(deltaCell(sglangValue, vllmgrValue));
       }
       return `<tr>${cells.join("")}</tr>`;
     }).join("");
-    root.innerHTML = `<p class="vgr-breakdown-note">${escapeHtml(statisticLabel)} · milliseconds</p><div class="vgr-breakdown-wrap"><table class="vgr-breakdown-table vgr-compare-table"><thead><tr>${header}</tr></thead><tbody>${rows}</tbody></table></div>`;
+    root.innerHTML = `<p class="vgr-breakdown-note">${escapeHtml(statisticLabel)} · milliseconds · sglang vs vllm-gr unconstrained</p><div class="vgr-breakdown-wrap"><table class="vgr-breakdown-table vgr-compare-table"><thead><tr>${header}</tr></thead><tbody>${rows}</tbody></table></div>`;
   }
 
   function dimensionValues(scenarios, key) {
@@ -89,12 +115,24 @@
 
   function renderFilters(root, scenarios) {
     if (!root) return;
-    root.innerHTML = DIMENSIONS.map(({ key, label }) => {
+    const dimHtml = DIMENSIONS.map(({ key, label }) => {
       const options = dimensionValues(scenarios, key)
         .map((value) => `<label class="sglang-filter-option"><input type="checkbox" data-dim="${key}" value="${escapeHtml(value)}" checked><span>${escapeHtml(value)}</span></label>`)
         .join("");
       return `<div class="sglang-filter-group"><span class="sglang-filter-label">${escapeHtml(label)}</span>${options}</div>`;
     }).join("");
+    const compareHtml = `<div class="sglang-filter-group"><span class="sglang-filter-label">对比</span><label class="sglang-filter-option"><input type="checkbox" data-filter="better-than-vllmgr"><span>sglang 优于 vllm-gr</span></label></div>`;
+    root.innerHTML = dimHtml + compareHtml;
+  }
+
+  function sglangBeatsVllmgr(scenario, statistic) {
+    const vllmgr = scenario?.vllmgr;
+    if (!vllmgr) return false;
+    return ["miss", "hit"].some((metric) => {
+      const s = number(scenario?.[metric]?.[statistic]);
+      const v = number(vllmgr?.[metric]?.[statistic]);
+      return s !== null && v !== null && s < v;
+    });
   }
 
   function checkedValues(root, key) {
@@ -139,8 +177,11 @@
       const scenarios = day.scenarios || [];
       const selected = {};
       for (const { key } of DIMENSIONS) selected[key] = checkedValues(filters, key);
-      const filtered = scenarios.filter((scenario) =>
-        DIMENSIONS.every(({ key }) => !selected[key] || selected[key].has(String(scenario[key])))
+      const betterOnly = !!(filters && filters.querySelector('input[data-filter="better-than-vllmgr"]')?.checked);
+      const filtered = scenarios.filter(
+        (scenario) =>
+          DIMENSIONS.every(({ key }) => !selected[key] || selected[key].has(String(scenario[key]))) &&
+          (!betterOnly || sglangBeatsVllmgr(scenario, statisticSelect.value))
       );
       const statistic = statisticSelect.value;
       const metrics = Array.isArray(day.metrics) ? day.metrics : METRIC_ORDER;
@@ -162,7 +203,10 @@
       const scenarios = day.scenarios || [];
       const engine = day.engine || {};
       if (status) {
-        status.innerHTML = `<p class="vgr-compare-meta">${escapeHtml(day.date)} · sglang ${escapeHtml(engine.version || "unknown")}${engine.hardware ? ` · ${escapeHtml(engine.hardware)}` : ""}</p>`;
+        const ref = day.vllmgr_ref_date
+          ? ` · vs vllm-gr ${escapeHtml(day.vllmgr_ref_date)}${day.vllmgr_ref_sha ? ` (${escapeHtml(String(day.vllmgr_ref_sha).slice(0, 10))})` : ""}`
+          : "";
+        status.innerHTML = `<p class="vgr-compare-meta">${escapeHtml(day.date)} · sglang ${escapeHtml(engine.version || "unknown")}${engine.hardware ? ` · ${escapeHtml(engine.hardware)}` : ""}${ref}</p>`;
       }
       if (filterDate !== day.date) {
         filterDate = day.date;

@@ -23,6 +23,9 @@ SGLANG_UNCONSTRAINED_SCHEMA_VERSION = "sglang-unconstrained-e2e.v1"
 OUTPUT_JSON_NAME = "sglang-vs-vllm-gr-data.json"
 OUTPUT_PAGE_NAME = "sglang-vs-vllm-gr.md"
 E2E_METRICS = ("miss", "hit")
+VLLMGR_SUMMARY_NAME = "vllm-gr-summary.json"
+VLLMGR_SCHEMA_VERSION = "vllm-gr.daily.v1"
+VLLMGR_UNCONSTRAINED_FIELDS = {"miss": "e2el_unconstrained", "hit": "e2el_hit_unconstrained"}
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -74,6 +77,63 @@ def discover_sglang(source: Path) -> dict[tuple[str, str], dict[str, Any]]:
     return sglang
 
 
+def discover_vllmgr(source: Path) -> dict[str, dict[str, dict[str, Any]]]:
+    """Index vllm-gr unconstrained metrics by date and scenario key."""
+    by_date: dict[str, dict[str, dict[str, Any]]] = {}
+    for path in sorted(source.rglob(VLLMGR_SUMMARY_NAME)):
+        data = load_json(path)
+        if data.get("schema_version") != VLLMGR_SCHEMA_VERSION:
+            continue
+        scenario = data.get("scenario") or {}
+        run = data.get("run") or {}
+        key = scenario.get("key")
+        date = run.get("date")
+        if not isinstance(key, str) or not isinstance(date, str):
+            continue
+        latency = (data.get("results") or {}).get("latency_ms") or {}
+        metrics: dict[str, dict[str, float]] = {}
+        valid = True
+        for label, field in VLLMGR_UNCONSTRAINED_FIELDS.items():
+            dist = latency.get(field)
+            if not isinstance(dist, dict):
+                valid = False
+                break
+            try:
+                metrics[label] = {p: float(dist[p]) for p in PERCENTILES}
+            except (KeyError, TypeError, ValueError):
+                valid = False
+                break
+        if not valid:
+            continue
+        started_at = run.get("started_at") or ""
+        entry = {
+            "metrics": metrics,
+            "git_sha": (data.get("source") or {}).get("git_sha"),
+            "started_at": started_at,
+        }
+        bucket = by_date.setdefault(date, {})
+        previous = bucket.get(key)
+        if previous is None or started_at > previous["started_at"]:
+            bucket[key] = entry
+    return by_date
+
+
+def pick_vllmgr(
+    date: str,
+    key: str,
+    vllmgr: dict[str, dict[str, dict[str, Any]]],
+) -> tuple[str | None, dict[str, Any] | None]:
+    """Same vllm-gr date when it has the key; otherwise the closest date that does."""
+    if key in vllmgr.get(date, {}):
+        return date, vllmgr[date][key]
+    candidates = sorted((d for d, entries in vllmgr.items() if key in entries), reverse=True)
+    if not candidates:
+        return None, None
+    before = [d for d in candidates if d <= date]
+    chosen = before[0] if before else min(candidates)
+    return chosen, vllmgr[chosen][key]
+
+
 def build_day(date: str, entries: dict[str, dict[str, Any]]) -> dict[str, Any]:
     ordered: list[tuple[tuple[int, int, int], dict[str, Any], dict[str, Any]]] = []
     for key, value in entries.items():
@@ -97,12 +157,33 @@ def build_day(date: str, entries: dict[str, dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def build_payload(sglang: dict[tuple[str, str], dict[str, Any]]) -> dict[str, Any]:
+def build_payload(
+    sglang: dict[tuple[str, str], dict[str, Any]],
+    vllmgr: dict[str, dict[str, dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    vllmgr = vllmgr or {}
     dates = sorted({date for date, _ in sglang}, reverse=True)
     days: dict[str, Any] = {}
     for date in dates:
         entries = {key: value for (d, key), value in sglang.items() if d == date}
-        days[date] = build_day(date, entries)
+        day = build_day(date, entries)
+        ref_dates: set[str] = set()
+        ref_shas: set[str] = set()
+        for scenario in day["scenarios"]:
+            ref_date, entry = pick_vllmgr(date, scenario["key"], vllmgr)
+            if entry is None:
+                scenario["vllmgr"] = None
+                continue
+            scenario["vllmgr"] = entry["metrics"]
+            scenario["vllmgr_date"] = ref_date
+            ref_dates.add(ref_date)
+            if entry.get("git_sha"):
+                ref_shas.add(entry["git_sha"])
+        if ref_dates:
+            day["vllmgr_ref_date"] = next(iter(ref_dates)) if len(ref_dates) == 1 else "mixed"
+        if len(ref_shas) == 1:
+            day["vllmgr_ref_sha"] = next(iter(ref_shas))
+        days[date] = day
     return {
         "schema_version": SCHEMA_VERSION,
         "percentiles": list(PERCENTILES),
@@ -113,9 +194,11 @@ def build_payload(sglang: dict[tuple[str, str], dict[str, Any]]) -> dict[str, An
 
 def dashboard_markdown(has_data: bool) -> str:
     intro = (
-        "Daily unconstrained beam-search latency of sglang on GPU `L20`. "
-        "Each scenario lists the sglang offline E2E miss (cold cache) and hit "
-        "(warm cache) latency in milliseconds for the selected statistic."
+        "Daily unconstrained beam-search latency of sglang on GPU `L20`, compared "
+        "against vllm-gr's unconstrained E2E (the blue dashed baseline on the GPU "
+        "page). Each scenario lists the sglang and vllm-gr E2E miss (cold cache) "
+        "and hit (warm cache) latency in milliseconds for the selected statistic; "
+        "delta = sglang - vllm-gr, and a negative delta means sglang is faster."
     )
     if not has_data:
         return "\n".join(
@@ -146,11 +229,12 @@ def dashboard_markdown(has_data: bool) -> str:
             '  <div id="sglang-vs-status"></div>',
             '  <div id="sglang-vs-filters" class="sglang-filter-bar" aria-live="polite"></div>',
             '  <section class="vgr-section">',
-            '    <div class="vgr-section-head"><div><p class="vgr-kicker">Latency</p><h2>Per-scenario latency</h2></div><p>sglang offline E2E miss/hit latencies in milliseconds for the selected statistic.</p></div>',
+            '    <div class="vgr-section-head"><div><p class="vgr-kicker">Latency</p><h2>Per-scenario latency</h2></div><p>sglang vs vllm-gr unconstrained E2E miss/hit latencies in milliseconds for the selected statistic; delta = sglang - vllm-gr (negative = sglang faster).</p></div>',
             '    <div id="sglang-vs-table" aria-live="polite"></div>',
             "  </section>",
             '  <section class="vgr-section"><div class="vgr-section-head"><div><p class="vgr-kicker">Methodology</p><h2>Metric definitions</h2></div><p>How to read the values.</p></div><div class="vgr-methodology">'
             "<p><strong>sglang</strong>: unconstrained beam search through <code>sglang.Engine.generate</code> (run with <code>SGLANG_ENABLE_BEAM_DECODE_GRAPH=1</code>), timed as <code>flush_cache &#8594; timed beam miss &#8594; untimed plain seed &#8594; timed beam hit</code> with one outer monotonic clock and a final CUDA fence.</p>"
+            "<p><strong>vllm-gr baseline</strong>: vllm-gr unconstrained E2E (<code>e2el_unconstrained</code> miss / <code>e2el_hit_unconstrained</code> hit), same date when available, otherwise the closest vllm-gr date carrying that field. <strong>Δ</strong> = sglang - vllm-gr, negative = sglang faster. <strong>sglang better than vllm-gr</strong>: sglang is faster on miss or hit (either one).</p>"
             "<p><strong>E2E miss</strong>: cold-cache beam latency. <strong>E2E hit</strong>: warm-cache beam latency for the identical prompt.</p>"
             "</div></section>",
             "</div>",
@@ -161,7 +245,8 @@ def dashboard_markdown(has_data: bool) -> str:
 
 def write_dashboard(source: Path, output: Path) -> None:
     sglang = discover_sglang(source)
-    payload = build_payload(sglang)
+    vllmgr = discover_vllmgr(source)
+    payload = build_payload(sglang, vllmgr)
     output.mkdir(parents=True, exist_ok=True)
     (output / OUTPUT_JSON_NAME).write_text(
         json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
