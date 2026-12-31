@@ -63,15 +63,14 @@
   function deltaCell(sglangValue, vllmgrValue) {
     const s = number(sglangValue);
     const v = number(vllmgrValue);
-    if (s === null || v === null) {
+    if (s === null || v === null || s === 0) {
       return '<td class="vgr-delta-cell"><span class="vgr-na">N/A</span></td>';
     }
-    const delta = s - v;
-    const pct = v !== 0 ? (delta / v) * 100 : null;
-    const cls = delta < 0 ? "is-faster" : delta > 0 ? "is-slower" : "";
-    const sign = delta > 0 ? "+" : "";
-    const title = pct === null ? "" : ` title="${escapeHtml(sign + pct.toFixed(1))}%"`;
-    return `<td class="vgr-delta-cell ${cls}"${title}>${escapeHtml(sign + ms(delta))}</td>`;
+    const pct = ((v - s) / s) * 100;
+    const cls = pct < 0 ? "is-faster" : pct > 0 ? "is-slower" : "";
+    const sign = pct > 0 ? "+" : "";
+    const title = `vllm-gr - sglang: ${(v - s).toFixed(2)} ms`;
+    return `<td class="vgr-delta-cell ${cls}" title="${escapeHtml(title)}">${escapeHtml(sign + pct.toFixed(1) + "%")}</td>`;
   }
 
   function renderTable(root, scenarios, metrics, statistic, statisticLabel) {
@@ -88,7 +87,7 @@
           return [
             `<th scope="col">sglang ${label} (ms)</th>`,
             `<th scope="col">vllm-gr ${label} (ms)</th>`,
-            `<th scope="col">Δ ${label} (ms)</th>`,
+            `<th scope="col">Δ ${label}</th>`,
           ];
         })
       )
@@ -104,7 +103,7 @@
       }
       return `<tr>${cells.join("")}</tr>`;
     }).join("");
-    root.innerHTML = `<p class="vgr-breakdown-note">${escapeHtml(statisticLabel)} · milliseconds · sglang vs vllm-gr unconstrained</p><div class="vgr-breakdown-wrap"><table class="vgr-breakdown-table vgr-compare-table"><thead><tr>${header}</tr></thead><tbody>${rows}</tbody></table></div>`;
+    root.innerHTML = `<p class="vgr-breakdown-note">${escapeHtml(statisticLabel)} · milliseconds · sglang vs vllm-gr unconstrained · Δ = (vllm-gr - sglang) / sglang (%)</p><div class="vgr-breakdown-wrap"><table class="vgr-breakdown-table vgr-compare-table"><thead><tr>${header}</tr></thead><tbody>${rows}</tbody></table></div>`;
   }
 
   function dimensionValues(scenarios, key) {
