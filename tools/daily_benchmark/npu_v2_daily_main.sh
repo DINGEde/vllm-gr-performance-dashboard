@@ -139,6 +139,8 @@ reviewed = {
          "463b15d9acb9d3db7a783b26827c37b60fee9dac"): "pytest mlu_test marker",
         ("463b15d9acb9d3db7a783b26827c37b60fee9dac",
          "5cc639ab5b6c089018ffc4ffed66acc63ec1f1dc"): "BuildKit vertexes spelling exception (#1259)",
+        ("5cc639ab5b6c089018ffc4ffed66acc63ec1f1dc",
+         "34c4f52b256aaae14584c24082c7b842077d8cc9"): "package the split Ascend backend (#1202)",
     },
     "setup.py": {
         ("3bd5de9755666c52aa726c7d64cc35d7505e1c4d",
@@ -247,7 +249,9 @@ if ! docker exec -i -e TORCH_DEVICE_BACKEND_AUTOLOAD=0 "$cid" \
       /opt/venv/bin/python -I -B -c "$check_deps" <<< "$declarations"; then
   die "NPU Python dependency check failed. No packages changed or data published."
 fi
-for file in vllm_gr/platforms/npu/{model_runner,beam_runner,acl_graph}.py vllm_gr/__init__.py; do
+source "$script_dir/npu_v2_native.sh"
+select_native_files
+for file in "${native_files[@]}"; do
   git -C "$PROJECT_DIR" cat-file -e "$git_sha:$file" || die "check GR native API: $file"
 done
 if [[ "$mode" == check ]]; then
@@ -273,7 +277,7 @@ src="$stage/gr"
 docker exec "$cid" mkdir -p "$src"
 git -C "$PROJECT_DIR" -c core.autocrlf=false archive --format=tar "$git_sha" | \
   docker exec -i "$cid" tar -xf - -C "$src" || die "failed to stage GR $git_sha"
-for file in vllm_gr/platforms/npu/{model_runner,beam_runner,acl_graph}.py vllm_gr/__init__.py; do
+for file in "${native_files[@]}"; do
   expected="$(git -C "$PROJECT_DIR" show "$git_sha:$file" | sha256sum)"
   actual="$(docker exec "$cid" sha256sum "$src/$file")"
   [[ "${expected%% *}" == "${actual%% *}" ]] || die "source mismatch: $file"
@@ -291,10 +295,14 @@ docker exec -i "$cid" /bin/bash -ec 'cat > "$1/launch.py"' stage "$stage" <<'PY'
 import importlib.util, os, runpy, sys
 from pathlib import Path
 source = Path(os.environ["GR_BENCH_DIR"]).resolve()
-spec = importlib.util.find_spec("vllm_gr")
-if not spec or not spec.origin or Path(spec.origin).resolve() != source / "vllm_gr/__init__.py":
-    raise RuntimeError(f"GR import mismatch: {spec!r}")
-print("GR source:", os.environ["GR_EXPECTED_SHA"], spec.origin, flush=True)
+packages = ["vllm_gr"]
+if (source / "vllm_ascend_native").is_dir():
+    packages.append("vllm_ascend_native")
+for package in packages:
+    spec = importlib.util.find_spec(package)
+    if not spec or not spec.origin or Path(spec.origin).resolve() != source / package / "__init__.py":
+        raise RuntimeError(f"{package} import mismatch: {spec!r}")
+    print("GR source:", os.environ["GR_EXPECTED_SHA"], spec.origin, flush=True)
 sys.argv.pop(0)
 runpy.run_path(sys.argv[0], run_name="__main__")
 PY
@@ -317,26 +325,7 @@ native_exec() {
       exec "$@"
     ' native "$@"
 }
-native_exec python - "$MODEL_PATH" "$CATALOG" "$PROMPT" "$NPU_DEVICE_ID" <<'PY'
-import os, sys
-from pathlib import Path
-from importlib.metadata import version
-import torch, torch_npu, vllm_gr
-from vllm.platforms import current_platform
-from vllm_gr.platforms.npu.beam_runner import AscendBeamExecution
-from vllm_gr.platforms.npu.platform import AscendPlatform
-if Path(vllm_gr.__file__).resolve().parent != Path(os.environ["GR_BENCH_DIR"]).resolve() / "vllm_gr":
-    raise RuntimeError(f"unexpected GR module {vllm_gr.__file__}")
-if not isinstance(current_platform, AscendPlatform):
-    raise RuntimeError(f"unexpected platform {type(current_platform)}")
-if torch.npu.device_count() != 1 or os.environ["ASCEND_RT_VISIBLE_DEVICES"] != sys.argv[4]:
-    raise RuntimeError("expected one visible NPU")
-for name in sys.argv[1:4]:
-    if not Path(name).exists():
-        raise FileNotFoundError(name)
-print("Native Ascend", torch.npu.get_device_name(0), vllm_gr.__file__,
-      {p: version(p) for p in ("torch", "torch-npu", "vllm", "triton-ascend")})
-PY
+check_native_runtime
 docker cp "$script_dir/run_offline_benchmark_npu.py" "$cid:$stage/driver.py"
 change_file=""
 if [[ -n "$git_subject" ]] && python3 "$script_dir/collect_npu_v2_changes.py" \

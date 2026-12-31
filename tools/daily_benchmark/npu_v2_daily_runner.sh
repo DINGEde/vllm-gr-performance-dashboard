@@ -76,13 +76,15 @@ git_sha="$(docker exec "$cid" cat /opt/ascend-build/gr.manual.revision)"
 [[ "$git_sha" =~ ^[0-9a-f]{40}$ ]] || die "invalid all2 installation revision"
 git_branch=native-ascend
 git_subject=""
+source "$script_dir/npu_v2_native.sh"
 if git -C "$PROJECT_DIR" cat-file -e "$git_sha^{commit}" 2>/dev/null; then
   git_subject="$(git -C "$PROJECT_DIR" log -1 --format=%s "$git_sha")"
   host_head="$(git -C "$PROJECT_DIR" rev-parse HEAD)"
   if [[ "$host_head" != "$git_sha" ]]; then
     log "Host GR $host_head differs from installed GR $git_sha. Measuring the installed revision."
   fi
-  for file in vllm_gr/platforms/npu/{model_runner,beam_runner,acl_graph}.py; do
+  select_native_files
+  for file in "${native_files[@]}"; do
     expected="$(git -C "$PROJECT_DIR" show "$git_sha:$file" | sha256sum)"
     actual="$(docker exec "$cid" sha256sum "/opt/vllm-gr/$file")"
     [[ "${expected%% *}" == "${actual%% *}" ]] || die "installed $file differs from $git_sha"
@@ -117,26 +119,7 @@ native_exec() {
       exec "$@"
     ' native "$@"
 }
-native_exec python - "$MODEL_PATH" "$CATALOG" "$PROMPT" "$NPU_DEVICE_ID" <<'PY'
-import os, sys
-from pathlib import Path
-from importlib.metadata import version
-import torch, torch_npu, vllm_gr
-from vllm.platforms import current_platform
-from vllm_gr.platforms.npu.beam_runner import AscendBeamExecution
-from vllm_gr.platforms.npu.platform import AscendPlatform
-if Path(vllm_gr.__file__).resolve().parent != Path("/opt/vllm-gr/vllm_gr"):
-    raise RuntimeError(f"unexpected GR module {vllm_gr.__file__}")
-if not isinstance(current_platform, AscendPlatform):
-    raise RuntimeError(f"unexpected platform {type(current_platform)}")
-if torch.npu.device_count() != 1 or os.environ["ASCEND_RT_VISIBLE_DEVICES"] != sys.argv[4]:
-    raise RuntimeError("expected one visible NPU")
-for name in sys.argv[1:4]:
-    if not Path(name).exists():
-        raise FileNotFoundError(name)
-print("Native Ascend", torch.npu.get_device_name(0), vllm_gr.__file__,
-      {p: version(p) for p in ("torch", "torch-npu", "vllm", "triton-ascend")})
-PY
+check_native_runtime
 stage="$(docker exec "$cid" mktemp -d /opt/gr-local/dashboard.XXXXXXXX)"
 [[ "$stage" =~ ^/opt/gr-local/dashboard\.[[:alnum:]]{8}$ ]] || die "invalid temporary directory"
 cleanup_stage() {

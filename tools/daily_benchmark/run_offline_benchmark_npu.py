@@ -173,21 +173,34 @@ def build_beam_schedule(
     }
 
 
+def split_ascend_backend() -> bool:
+    """Select by the loaded GR source tree, not an unrelated installed package."""
+    import vllm_gr
+
+    return (Path(vllm_gr.__file__).resolve().parents[1] / "vllm_ascend_native").is_dir()
+
+
 def runner_identity(worker: Any) -> dict[str, Any]:
     """Read the actual worker class and device before timing; never infer from env."""
     worker = getattr(worker, "worker", worker)
     cls = type(worker.model_runner)
     return {
         "runner": f"{cls.__module__}.{cls.__name__}",
+        "bases": [f"{base.__module__}.{base.__name__}" for base in cls.__mro__[1:]],
         "device": str(getattr(worker, "device", "")),
     }
 
 
 def verify_npu_runner(llm: Any) -> list[str]:
     """Fail loudly when the engine did not land on an NPU worker."""
+    expected = (
+        "vllm_ascend_native.worker.model_runner.AscendModelRunner"
+        if split_ascend_backend()
+        else "vllm_gr.platforms.npu.model_runner.AscendModelRunner"
+    )
     infos = llm.collective_rpc(runner_identity)
     if not infos or any(
-        info.get("runner") != "vllm_gr.platforms.npu.model_runner.AscendModelRunner"
+        (info.get("runner") != expected and expected not in info.get("bases", ()))
         or not str(info.get("device", "")).startswith("npu")
         for info in infos
     ):
@@ -721,7 +734,10 @@ def measure_request_diagnostic(
     calibrated on Ascend 910B1. Treat the split as indicative.
     """
     from vllm_gr.entrypoints.beam_search.client import BeamSearchClient
-    from vllm_gr.platforms.npu.beam_runner import AscendBeamExecution
+    if split_ascend_backend():
+        from vllm_gr.platforms.npu.gr.beam.runner import AscendBeamExecution
+    else:
+        from vllm_gr.platforms.npu.beam_runner import AscendBeamExecution
 
     npu = _get_npu()
     decode_steps = int(params.max_tokens) - 3  # BEGIN, first SID, END

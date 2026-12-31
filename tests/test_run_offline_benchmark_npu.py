@@ -260,7 +260,8 @@ def test_raw_v2_document_contract_is_present(benchmark) -> None:
     None, "stage", "graph", "fallback", "eager", "disabled",
     "control", "short", "no_metrics", "stale", "cold_reuse", "no_reuse", "mixed_rows", "no_frame",
 ])
-def test_ascend_v2_telemetry(benchmark, monkeypatch, tmp_path, failure):
+@pytest.mark.parametrize("split", [False, True])
+def test_ascend_v2_telemetry(benchmark, monkeypatch, tmp_path, failure, split):
     """Exercise the actual CLI, timing hooks, raw output and snapshot without an NPU."""
     import sys
     from types import SimpleNamespace as NS
@@ -390,13 +391,17 @@ def test_ascend_v2_telemetry(benchmark, monkeypatch, tmp_path, failure):
     monkeypatch.setattr(benchmark, "verify_npu_runner", lambda llm: ["FakeV2Runner"])
     monkeypatch.setattr(benchmark, "make_prompt", lambda *a: [1] * 511)
     factory = NS(from_pretrained=lambda *a, **kw: object())
+    if split:
+        (tmp_path / "vllm_ascend_native").mkdir()
+    beam_module = "gr.beam.runner" if split else "beam_runner"
     for name, module in {
+        "vllm_gr": NS(__file__=str(tmp_path / "vllm_gr/__init__.py")),
         "transformers": NS(AutoConfig=factory, AutoTokenizer=factory),
         "vllm.inputs": NS(tokens_input=lambda ids, **kw: dict(prompt_token_ids=ids, **kw)),
         "vllm_gr.entrypoints.llm": NS(GRLLM=lambda **kw: Engine()),
         "vllm_gr.sampling_params": NS(BeamSearchParams=NS),
         "vllm_gr.entrypoints.beam_search.client": NS(BeamSearchClient=Client),
-        "vllm_gr.platforms.npu.beam_runner": NS(AscendBeamExecution=Owner),
+        f"vllm_gr.platforms.npu.{beam_module}": NS(AscendBeamExecution=Owner),
     }.items():
         monkeypatch.setitem(sys.modules, name, module)
     output = tmp_path / "vllm-gr-npu-v2.json"
@@ -545,14 +550,25 @@ def test_native_config_uses_platform_and_upstream_builder(
 
 
 @pytest.mark.cpu_test
-def test_native_worker_guard(benchmark):
+@pytest.mark.parametrize("split", [False, True])
+def test_native_worker_guard(benchmark, monkeypatch, split):
     from types import SimpleNamespace as NS
 
-    name = "vllm_gr.platforms.npu.model_runner.AscendModelRunner"
-    identity = {"device": "npu:0", "runner": name}
-    engine = NS(collective_rpc=lambda f: [identity])
-    assert benchmark.verify_npu_runner(engine) == [name]
-    identity["runner"] = "legacy.Runner"
+    monkeypatch.setattr(benchmark, "split_ascend_backend", lambda: split)
+    old = "vllm_gr.platforms.npu.model_runner"
+    new = "vllm_ascend_native.worker.model_runner"
+    module = new if split else old
+    runner = type("AscendModelRunner", (), {"__module__": module})
+    worker = NS(device="npu:0", model_runner=runner())
+    engine = NS(collective_rpc=lambda f: [f(worker)])
+    assert benchmark.verify_npu_runner(engine) == [module + ".AscendModelRunner"]
+    worker.model_runner = type("Wrapped", (runner,), {"__module__": "adapter"})()
+    assert benchmark.verify_npu_runner(engine) == ["adapter.Wrapped"]
+    worker.device = "cuda:0"
+    with pytest.raises(RuntimeError, match="native AscendModelRunner"):
+        benchmark.verify_npu_runner(engine)
+    worker.device = "npu:0"
+    worker.model_runner = type("AscendModelRunner", (), {"__module__": old if split else new})()
     with pytest.raises(RuntimeError, match="native AscendModelRunner"):
         benchmark.verify_npu_runner(engine)
 

@@ -50,6 +50,16 @@ An unreviewed change to a protected input (such as runtime constraints or the
 xLLM binding) or a dependency mismatch stops the run before publication.
 Review the diff and update the installation as needed before retrying.
 
+Both launchers use `npu_v2_native.sh` to check the runtime files for the
+measured revision. Before GR #1202 the native backend lived under
+`vllm_gr/platforms/npu`. After the split, the device backend lives in
+`vllm_ascend_native` and the GR Beam adapter in `vllm_gr/platforms/npu/gr`.
+The main launcher accepts the reviewed packaging change for this split only
+for the exact old and new versions of `pyproject.toml`. It checks the source
+of both packages for split runs. A missing backend file fails the check.
+The stage probe follows the selected Beam adapter. Decode graph deltas,
+cache evidence, and the canonical E2E window use the same measurement rules.
+
 For measurements, the launcher extracts the selected Git archive into a
 temporary container directory, verifies the imported GR path and leaves
 `/opt/vllm-gr` intact. The raw result records the measured `source.git_sha`
@@ -125,7 +135,7 @@ measurements in this directory. Local runs never update the production snapshot.
   `/opt/xllm-opp`. The native platform and one visible card are checked
   before the first scenario. The driver verifies AscendModelRunner.
 - The installation writes its commit to
-  `/opt/ascend-build/gr.manual.revision`. The runner compares three native
+  `/opt/ascend-build/gr.manual.revision`. The runner compares the native
   runtime files with that commit in the host `PROJECT_DIR` when available.
   This checks the runner, beam execution and graph code. Other local edits
   may still affect the result. Keep a separate clean installation for daily runs.

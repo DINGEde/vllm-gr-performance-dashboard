@@ -76,6 +76,8 @@ def launch(tmp_path, *args, success=True, **settings):
             "source dashboard/", MATRIX_HOST + "\nsource dashboard/"
         )
     script.write_bytes(code.encode())
+    helper = LAUNCHER.with_name("npu_v2_native.sh")
+    (tmp_path / "dashboard" / helper).write_bytes((ROOT / helper).read_text().encode())
     for file in (
         "tools/daily_benchmark/run_offline_benchmark_npu.py",
         "tools/daily_benchmark/collect_npu_v2_changes.py",
@@ -128,7 +130,7 @@ def make_mirror(tmp_path):
 
     native = repo / "vllm_gr/platforms/npu"
     native.mkdir(parents=True)
-    for module in ["model_runner", "beam_runner", "acl_graph"]:
+    for module in ["__init__", "model_runner", "beam_runner", "acl_graph", "platform"]:
         (native / f"{module}.py").touch()
     (repo / "vllm_gr/__init__.py").touch()
     requirements = repo / "requirements"
@@ -140,6 +142,36 @@ def make_mirror(tmp_path):
     installed = commit("requirements/common.txt", "packaging>=1\n")
     git(tmp_path, "clone", "--bare", "-q", "gr", "mirror.git")
     return installed, commit
+
+
+def test_split_backend_requires_complete_source_and_checks_packaging(tmp_path):
+    installed, commit = make_mirror(tmp_path)
+    root = tmp_path / "gr"
+    native = root / "vllm_gr/platforms/npu"
+    for name in ("model_runner", "beam_runner", "acl_graph", "platform"):
+        (native / f"{name}.py").unlink()
+    for path in (
+        "vllm_ascend_native/__init__.py", "vllm_ascend_native/platform.py",
+        "vllm_ascend_native/worker/model_runner.py", "vllm_ascend_native/graph/manager.py",
+        "vllm_gr/platforms/npu/gr/runner.py", "vllm_gr/platforms/npu/gr/worker.py",
+    ):
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).touch()
+    commit("vllm_ascend_native/README.md", "incomplete")
+    beam = "vllm_gr/platforms/npu/gr/beam/runner.py"
+    assert f"check GR native API: {beam}" in launch(
+        tmp_path, "check", INSTALLED=installed, success=False
+    )
+    target = commit(beam, "# split beam execution\n")
+    output = launch(tmp_path, "check", INSTALLED=installed)
+    assert "Ascend backend: split" in output and f"PASS check: GR {target}" in output
+    commit("pyproject.toml", "[build-system]\nrequires = []\n")
+    assert "Native build inputs need review:\npyproject.toml" in launch(
+        tmp_path, "check", INSTALLED=installed, success=False
+    )
+    assert "Ascend backend: integrated" in launch(
+        tmp_path, "check", INSTALLED=installed, GR_BENCH_SHA=installed
+    )
 
 
 def test_ci_dockerfile_is_informational_only(tmp_path):
