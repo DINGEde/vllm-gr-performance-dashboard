@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -79,6 +80,7 @@ def launch(tmp_path, *args, success=True, **settings):
     helper = LAUNCHER.with_name("npu_v2_native.sh")
     (tmp_path / "dashboard" / helper).write_bytes((ROOT / helper).read_text().encode())
     for file in (
+        "tools/daily_benchmark/npu_v2_publish.py",
         "tools/daily_benchmark/run_offline_benchmark_npu.py",
         "tools/daily_benchmark/collect_npu_v2_changes.py",
         "scripts/build_npu_v2_dashboard.py",
@@ -113,6 +115,34 @@ def launch(tmp_path, *args, success=True, **settings):
     assert (result.returncode == 0) == success, result.stdout
     assert "Unexpected Docker call" not in result.stdout
     return result.stdout
+
+
+def test_outbox_modes_without_card_or_docker(tmp_path):
+    for mode in ("pending", "publish"):
+        assert "No pending results" in launch(tmp_path, mode)
+    assert "disabled" in launch(tmp_path, "publish", success=False, PUSH_DASHBOARD="0")
+
+
+def test_daily_skips_only_complete_remote_day(tmp_path):
+    launch(tmp_path, "pending")
+    board = tmp_path / "dashboard"
+    git(board, "init", "-q", "-b", "main")
+    today = board / "runs/vllm-gr-npu-v2/910B1" / date.today().isoformat() / "OneRec-1.7B"
+    for batch in (1, 2, 4):
+        for beam in (128, 256):
+            for length in (128, 512, 1024, 5120, 10240):
+                path = today / f"b{batch}-bw{beam}-in{length}" / "vllm-gr-npu-v2.json"
+                path.parent.mkdir(parents=True)
+                path.touch()
+    git(board, "add", ".")
+    git(board, "commit", "-qm", "published")
+    git(tmp_path, "clone", "--bare", "-q", "dashboard", "origin.git")
+    git(board, "remote", "add", "origin", "../origin.git")
+    assert "Skipping duplicate" in launch(tmp_path, "daily", NPU_DEVICE_ID="6")
+    git(board, "rm", "-q", path.relative_to(board).as_posix())
+    git(board, "commit", "-qm", "partial")
+    git(board, "push", "-q", "origin", "main")
+    assert "incomplete or different" in launch(tmp_path, "daily", NPU_DEVICE_ID="6", success=False)
 
 
 def make_mirror(tmp_path):

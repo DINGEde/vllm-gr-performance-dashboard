@@ -4,6 +4,8 @@
 # smoke   test b4-bw256-in1024 on one allocated card, no publishing
 # matrix  run the complete matrix locally
 # daily   pull dashboard main, test all 30 on one GR SHA, then publish
+# pending list saved daily results without contacting Git or Docker
+# publish verify and retry saved results without using Docker or an NPU
 # GR_BENCH_SHA (optional) pins an exact commit on fetched origin/main for a manual rerun.
 # Cron should leave it unset. The container installation marker is always read-only.
 set -euo pipefail
@@ -14,6 +16,8 @@ launcher_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 DASHBOARD_DIR="${DASHBOARD_DIR:-$(cd "$launcher_dir/../.." && pwd -P)}"
 DASHBOARD_DIR="$(cd -- "$DASHBOARD_DIR" && pwd -P)"
 script_dir="$DASHBOARD_DIR/tools/daily_benchmark"
+export NPU_PENDING_DIR="${NPU_PENDING_DIR:-$(dirname "$DASHBOARD_DIR")/npu-pending}"
+publisher() { python3 "$script_dir/npu_v2_publish.py" "$@"; }
 PROJECT_DIR="${PROJECT_DIR:-/home/wangwei/vllm-gr/vllm-gr-benchmark.git}"
 CONTAINER_NAME="${CONTAINER_NAME:-vllm-gr-native-a2-all2}"
 MODEL_PATH="${MODEL_PATH:-/home/wangwei/vllm-gr/models/OneRec-1.7B}"
@@ -38,7 +42,10 @@ die() { log "ERROR: $*" >&2; exit 1; }
 
 requested_push="${PUSH_DASHBOARD:-1}"
 PUSH_DASHBOARD=0
+[[ $# -le 1 ]] || die "only one mode is accepted"
 case "$mode" in
+  pending) publisher pending; exit ;;
+  publish) [[ "$requested_push" == 1 ]] || die "PUSH_DASHBOARD is disabled" ;;
   check) ;;
   smoke)
     NUM_PROMPTS=16
@@ -49,12 +56,11 @@ case "$mode" in
   daily)
     [[ "$requested_push" == 1 ]] || die "PUSH_DASHBOARD is disabled. Use matrix for a local run."
     PUSH_DASHBOARD=1 ;;
-  *) die "usage: bash npu_v2_daily_main.sh check|smoke|matrix|daily" ;;
+  *) die "usage: bash npu_v2_daily_main.sh check|smoke|matrix|daily|pending|publish" ;;
 esac
-[[ $# -le 1 ]] || die "only one mode is accepted"
-[[ "$CACHE_CONTROL" == 0 && "$EXECUTION" == graph && "$GENERATED_STEPS" == 3 ]] ||
+[[ "$mode" == publish || ( "$CACHE_CONTROL" == 0 && "$EXECUTION" == graph && "$GENERATED_STEPS" == 3 ) ]] ||
   die "this launcher measures standard three-step graph runs"
-if [[ "$mode" != check ]]; then
+if [[ "$mode" != check && "$mode" != publish ]]; then
   [[ "$NPU_MEMORY_RETRIES" =~ ^(0|[1-9][0-9]{0,3})$ ]] || die "invalid NPU_MEMORY_RETRIES"
   [[ "$NPU_DEVICE_ID" =~ ^[0-7]$ ]] || die "select one allocated NPU_DEVICE_ID (0..7)"
 fi
@@ -62,6 +68,10 @@ fi
 command -v flock >/dev/null || die "flock is required"
 exec 9>>"${HOME:?}/.npu-v2-daily-main.lock"
 flock -n 9 || die "another daily-main job is already running"
+if [[ "$mode" == publish ]]; then
+  publisher publish
+  exit
+fi
 read -r -a specs <<< "$SCENARIO_SPECS"
 if [[ "$PUSH_DASHBOARD" == 1 ]]; then
   [[ "$CACHE_CONTROL" == 0 && "$SCENARIO_SPECS" == "$default_specs" &&
@@ -72,14 +82,27 @@ if [[ "$PUSH_DASHBOARD" == 1 ]]; then
      -z "$(git -C "$DASHBOARD_DIR" status --porcelain --untracked-files=no)" ]] ||
     die "publish requires a clean main"
   before_pull="$(git -C "$DASHBOARD_DIR" rev-parse HEAD)"
-  git -C "$DASHBOARD_DIR" pull --ff-only origin main
+  publisher fetch "$DASHBOARD_DIR"
+  git -C "$DASHBOARD_DIR" merge --ff-only origin/main
   dashboard_sha="$(git -C "$DASHBOARD_DIR" rev-parse HEAD)"
-  [[ "$dashboard_sha" == "$(git -C "$DASHBOARD_DIR" rev-parse FETCH_HEAD)" ]] ||
+  [[ "$dashboard_sha" == "$(git -C "$DASHBOARD_DIR" rev-parse origin/main)" ]] ||
     die "dashboard main has unpublished commits"
   # A fast-forward can replace this very file. Restart with the matching
   # launcher and driver, releasing the per-user lock before acquiring it again.
   if ! git -C "$DASHBOARD_DIR" diff --quiet "$before_pull" "$dashboard_sha" -- tools/daily_benchmark/npu_v2_daily_main.sh; then
     exec bash "$script_dir/npu_v2_daily_main.sh" daily 9>&-
+  fi
+  publisher publish
+  today="runs/vllm-gr-npu-v2/910B1/$(date +%F)"
+  existing="$(git -C "$DASHBOARD_DIR" ls-tree -r --name-only origin/main -- "$today")"
+  if [[ -n "$existing" ]]; then
+    for spec in "${specs[@]}"; do
+      IFS=: read -r batch beam input <<< "$spec"
+      grep -Fxq "$today/$(basename -- "$MODEL_PATH")/b$batch-bw$beam-in$input/vllm-gr-npu-v2.json" <<< "$existing" ||
+        die "incomplete or different archive on origin/main for $today"
+    done
+    log "All 30 scenarios already exist on origin/main for $today. Skipping duplicate run."
+    exit 0
   fi
 fi
 for cmd in git docker python3 sha256sum; do
@@ -97,8 +120,7 @@ git -C "$PROJECT_DIR" cat-file -e "$installed_sha^{commit}" ||
 # Only use files from the fetched commit. No checkout, reset, or changes to the
 # developer's working tree, editable install, or manual installation marker.
 log "Fetching vllm-gr origin/main"
-git -C "$PROJECT_DIR" fetch --no-tags --no-recurse-submodules origin \
-    refs/heads/main:refs/remotes/origin/main || die "fetch failed. Skipping benchmark."
+publisher fetch "$PROJECT_DIR" || die "fetch failed. Skipping benchmark."
 main_sha="$(git -C "$PROJECT_DIR" rev-parse --verify 'refs/remotes/origin/main^{commit}')"
 git_sha="${GR_BENCH_SHA:-$main_sha}"
 revision="origin/main"
@@ -340,60 +362,8 @@ if [[ "$CACHE_CONTROL" == 1 ]]; then extra+=(--reset-before-repeat); fi
 # Validate each attempt before giving it the filename scanned by the builder.
 # Failed copies and failed validation cannot leak into the daily snapshot.
 validate_scenario() {
-  python3 - "$DASHBOARD_DIR/scripts" "$1" "$installed_sha" "$git_sha" "$git_subject" \
-    "$git_branch" "$revision" "$change_file" "$CACHE_CONTROL" "$DIAGNOSTIC_PROMPTS" \
-    "$NUM_PROMPTS" "$NPU_DEVICE_ID" <<'PY'
-import json, math, sys
-from pathlib import Path
-
-_, scripts, name, installed, sha, subject, branch, revision, change_file, control, diag, num, card = sys.argv
-sys.path.insert(0, scripts)
-from build_npu_dashboard import collect_raw_v2_points
-
-path = Path(name)
-slug = path.parent.name
-raw = json.loads(path.read_text(encoding="utf-8"))
-r, = collect_raw_v2_points([path], None)
-if r["scenario_key"] != slug or r["failed"] != 0:
-    sys.exit(f"Invalid scenario or failed requests: {slug}")
-cfg, graph = r["config"], r["graph"]
-batches = int(num) // raw["batch_size"]
-count = min(int(diag), batches)
-expected = "control_zero" if control == "1" else "verified"
-if control != "1" and raw["input_length"] <= (cfg.get("block_size") or 0):
-    expected = "no_reusable_block"
-cache = r.get("prefix_cache", {})
-probe = r.get("diagnostic_prefix_cache", {})
-fields = ["prefill_ms", "decode_ms"] if raw["generated_steps"] > 1 else ["prefill_ms"]
-stage = r["diagnostic_batches"] == count and all(
-    len(raw["diagnostic"][side].get(field, [])) == count
-    and all(math.isfinite(x) and x > 0 for x in raw["diagnostic"][side].get(field, []))
-    for field in fields for side in ("miss", "hit"))
-track = cfg["execution"] == "graph" and raw["generated_steps"] > 1
-graph_ok = (graph.get("verified") is True and graph.get("scope") == "canonical"
-            if track else graph.get("scope") == "disabled")
-def evidence(report, pairs):
-    return (report.get("status") == expected and report.get("observed_pairs") == pairs
-            and report.get("pairs") == pairs and report.get("first_cached_tokens") == 0
-            and (report.get("verified") is True and report.get("repeat_cached_tokens", 0) > 0
-                 if expected == "verified" else report.get("repeat_cached_tokens") == 0))
-ok = (cfg["device_id"] == card
-      and cfg["runtime"] == "native-ascend" and r["completed"] == int(num)
-      and len(r["miss_samples"]) == len(r["hit_samples"]) == batches
-      and stage and graph_ok and evidence(cache, batches) and (not count or evidence(probe, count)))
-print("PASS" if ok else "FAIL", slug, "Stage", count if stage else r.get("diagnostic_unavailable"),
-      "Decode", graph.get("workers", graph), "Cache", cache.get("status"), probe.get("status"),
-      "KV block", cfg.get("block_size"))
-if not ok:
-    print("Cache evidence:", cache, probe)
-    sys.exit(f"Unverified scenario: {slug}")
-change = json.loads(Path(change_file).read_text(encoding="utf-8")) if change_file else None
-raw["source"] = dict(repository="vllm-gr", branch=branch, git_sha=sha, git_subject=subject,
-                     revision_source=f"{revision} (git archive)", installed_gr_sha=installed,
-                     change_since_previous=change)
-path.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-path.replace(path.with_name("vllm-gr-npu-v2.json"))
-PY
+  publisher validate "$1" "$installed_sha" "$git_sha" "$git_subject" "$git_branch" \
+    "$revision" "$change_file" "$CACHE_CONTROL" "$DIAGNOSTIC_PROMPTS" "$NUM_PROMPTS" "$NPU_DEVICE_ID"
 }
 
 memory_waits=0
@@ -469,26 +439,8 @@ if (len(expected) != len(paths) or len(runs) != len(expected)
     sys.exit("Snapshot does not match the verified matrix, no publish")
 PY
 if [[ "$PUSH_DASHBOARD" == 1 ]]; then
-  cd "$DASHBOARD_DIR"
-  [[ "$(git branch --show-current)" == main && "$(git rev-parse HEAD)" == "$dashboard_sha" &&
-     -z "$(git status --porcelain --untracked-files=no)" ]] ||
-    die "dashboard checkout changed during the run. Results retained at $job"
-  mkdir -p "$archive"
-  published=()
-  for file in "${archived[@]}"; do
-    slug="$(basename "$(dirname "$file")")"
-    mkdir -p "$archive/$slug"
-    cp "$file" "$archive/$slug/vllm-gr-npu-v2.json"
-    published+=("$archive/$slug/vllm-gr-npu-v2.json")
-  done
-  python3 scripts/build_npu_v2_dashboard.py --source runs/vllm-gr-npu-v2/910B1 --output docs
-  git add -- docs/npu-vllm-gr-v2-data.json docs/npu-vllm-gr-v2.md "${published[@]}"
-  if ! git diff --cached --quiet; then
-    git commit -m "Add native Ascend NPU V2 benchmark $run_date (GR ${git_sha:0:8})" -- \
-      docs/npu-vllm-gr-v2-data.json docs/npu-vllm-gr-v2.md "${published[@]}"
-    git pull --rebase origin main
-    git push origin main
-  fi
+  publisher save "$job/$archive" "$git_sha" "$NPU_DEVICE_ID"
+  publisher publish
 else
   log "Local only: $job/docs/npu-vllm-gr-v2-data.json"
 fi

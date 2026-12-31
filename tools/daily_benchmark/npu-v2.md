@@ -38,8 +38,10 @@ NPU_DEVICE_ID=6 bash tools/daily_benchmark/npu_v2_daily_main.sh matrix
 | `smoke` | Run `4:256:1024` with 16 requests, two warmup pairs and four diagnostic pairs | Local only |
 | `matrix` | Run all 30 scenarios on one GR commit | Local only |
 | `daily` | Update dashboard main and run all 30 scenarios with the standard settings | Commit and push after validation |
+| `pending` | List and validate queued results offline, without Docker | None |
+| `publish` | Retry queued results in date order without Docker or a card | Push verified results only |
 
-All modes fetch GR into `refs/remotes/origin/main`. Set `GR_BENCH_SHA` to a
+The first four modes fetch GR into `refs/remotes/origin/main`. Set `GR_BENCH_SHA` to a
 full 40-character commit reachable from that ref for a manual rerun.
 Leave it unset in cron. The launcher checks the selected source against
 `/opt/ascend-build/gr.manual.revision` and verifies the requirements chain
@@ -86,6 +88,33 @@ Successful scenarios are retained. The first and second attempts log to
 Only validated raw results enter the snapshot. If any scenario still fails,
 the job exits with a nonzero status and the results stay local. The `smoke`
 mode checks memory but does not run a second pass.
+
+### Git retries and recovery
+
+Transient network failures retry after `GIT_RETRY_INTERVAL` seconds (60 by default).
+The limits include the first attempt. Defaults are `GIT_FETCH_ATTEMPTS=5`,
+`GIT_PUSH_ATTEMPTS=10` and `GIT_NETWORK_TIMEOUT=120` seconds per network command.
+Authentication and local permission errors stop immediately. A failed GR fetch
+never falls back to stale code. Optionally set `GIT_SSH_443=1` to retry timed-out
+`git@github.com:` connections via `ssh.github.com:443`. This requires an
+already trusted host key and does not change Git or SSH configuration.
+
+Only `daily` queues a validated 30-scenario batch. The default directory is
+`../npu-pending/YYYY-MM-DD` relative to the dashboard checkout. Override its
+parent with `NPU_PENDING_DIR` consistently across invocations. Keep the same
+origin URL. The manifest records the measured GR revision and raw file SHA-256s.
+
+```bash
+bash tools/daily_benchmark/npu_v2_daily_main.sh pending
+bash tools/daily_benchmark/npu_v2_daily_main.sh publish
+```
+
+`daily` drains the queue before starting a new run and skips an already published
+day. An unresolved queue error stops the job. `PUSH_DASHBOARD=0` blocks both
+`daily` and `publish`. Publication builds the snapshot in a temporary worktree
+from the latest remote main and retries concurrent updates without force pushing.
+Matching remote files count as success even after a lost push reply. Different
+same-day files stop publication. Verified batches move to `sent/YYYY-MM-DD`.
 
 ### Schedule publication
 
