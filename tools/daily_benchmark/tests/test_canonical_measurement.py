@@ -81,6 +81,48 @@ def test_pinned_source_filter_handles_legacy_tarfile_symlink_check(tmp_path, mon
     assert checked.uid is None
 
 
+def test_warmup_collects_gen0_once_after_all_pairs() -> None:
+    module = load_module()
+    calls = mock.Mock()
+    calls.reset_prefix_cache.return_value = True
+    groups = [[[1], [2]], [[3], [4]]]
+    beam_call = mock.sentinel.beam_call
+    params = mock.sentinel.params
+    with mock.patch.multiple(module, gc=calls.gc, measure_request_canonical=calls.measure):
+        module.warmup_canonical(calls, beam_call, groups, params)
+
+    assert calls.mock_calls == [
+        mock.call.reset_prefix_cache(),
+        mock.call.measure(beam_call, groups[0], params),
+        mock.call.measure(beam_call, groups[0], params),
+        mock.call.reset_prefix_cache(),
+        mock.call.measure(beam_call, groups[1], params),
+        mock.call.measure(beam_call, groups[1], params),
+        mock.call.gc.collect(0),
+    ]
+
+
+def test_empty_warmup_does_nothing() -> None:
+    module = load_module()
+    calls = mock.Mock()
+    with mock.patch.multiple(module, gc=calls.gc, measure_request_canonical=calls.measure):
+        module.warmup_canonical(calls, mock.sentinel.beam_call, [], mock.sentinel.params)
+    assert calls.mock_calls == []
+
+
+@pytest.mark.parametrize("failure", ["reset", "hit"])
+def test_incomplete_warmup_skips_collection(failure) -> None:
+    module = load_module()
+    calls = mock.Mock()
+    calls.reset_prefix_cache.side_effect = [True, failure != "reset"]
+    calls.measure.side_effect = [None, None, None, RuntimeError("hit failed")]
+    message = "prefix cache reset failed during warmup" if failure == "reset" else "hit failed"
+    with mock.patch.multiple(module, gc=calls.gc, measure_request_canonical=calls.measure):
+        with pytest.raises(RuntimeError, match=message):
+            module.warmup_canonical(calls, mock.sentinel.beam_call, [[[1]], [[2]]], None)
+    calls.gc.collect.assert_not_called()
+
+
 def test_canonical_measurement_calls_beam_search_without_internal_patching() -> None:
     module = load_module()
 
